@@ -126,7 +126,7 @@ final class Files {
   static JSONObject prefs() throws Exception {
     JSONObject settingsOut = new JSONObject();
     for (String k : settings) if (p.contains(k)) settingsOut.put(k, on(k));
-    return settingsOut;
+    return settingsOut.put("filterOptions", filters());
   }
 
   static String quoted(String x) {
@@ -144,7 +144,7 @@ final class Files {
                     "settings",
                     prefs(),
                     "rules",
-                    rules(),
+                    savedRules(),
                     "threads",
                     Runtime.getRuntime().availableProcessors(),
                     "records",
@@ -166,7 +166,7 @@ final class Files {
         w.write(
             kind == 1
                 ? "sender,body,category,time_ms,source,reason,read,archived\r\n"
-                : j("version", 1, "rules", rules(), "preferences", prefs()).toString() + "\n");
+                : j("version", 2, "rules", savedRules(), "preferences", prefs()).toString() + "\n");
         while (rows.moveToNext()) {
           JSONArray row =
               a(
@@ -202,12 +202,22 @@ final class Files {
       BufferedReader reader =
           new BufferedReader(new InputStreamReader(new Plain(in, password), "UTF-8"));
       JSONObject header = new JSONObject(reader.readLine());
-      if (header.getInt("version") != 1) throw new IOException("Unsupported version");
+      int version = header.getInt("version");
+      if (version != 1 && version != 2) throw new IOException("Unsupported version");
       pref = header.getJSONObject("preferences");
       JSONArray rs = header.getJSONArray("rules");
       db.beginTransaction();
       try {
-        for (int i = 0; i < rs.length(); i++) rule(rs.getJSONArray(i));
+        for (int i = 0; i < rs.length(); i++) {
+          JSONArray saved = rs.getJSONArray(i);
+          String kind = saved.getString(0);
+          if (kind.equals("Calls")) continue;
+          // Old backups lack row IDs. Import their area rules paused for review.
+          if (version == 1 && kind.equals("Area")
+              && query("SELECT 1 FROM rules WHERE kind='Area' AND value=?", saved.getString(1)).length() > 0)
+            continue;
+          saveRule(saved, -1, version == 1 ? !kind.equals("Area") : saved.getInt(3) == 1);
+        }
         String line;
         while ((line = reader.readLine()) != null) {
           JSONArray r = new JSONArray(line);
@@ -235,6 +245,8 @@ final class Files {
     }
     SharedPreferences.Editor edit = p.edit();
     for (String k : settings) if (pref.has(k)) edit.putBoolean(k, pref.getBoolean(k));
+    if (pref.optJSONObject("filterOptions") != null)
+      edit.putString("filterOptions", pref.getJSONObject("filterOptions").toString());
     edit.apply();
     return count;
   }

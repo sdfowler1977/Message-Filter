@@ -63,7 +63,8 @@ pub(super) fn prompt(v: &V) -> V {
         prompt.push_str("Help with this Android SMS filter. Settings > Message access controls SMS and alerts. \
             Settings > Models checks or downloads AICore and sets up OpenAI or Anthropic review. \
             Rules > Area codes sets Allow (keep filtering), Sales risk (promote unmatched texts), \
-            Block (Junk), Ring, Silence or Reject. Trust overrides area blocking. Rules include Sender, \
+            or Block (Junk). No area is blocked by default. Trust overrides area blocking. Rules include Sender, \
+            Keyword (optional sales or opt-out context), editable signal lists in Filter settings, \
             Phrase, regex Pattern and learned corrections. Under attack tightens filtering. \
             Hub includes selected chat notifications. Data offers history import, CSV and encrypted backup.\n");
     } else {

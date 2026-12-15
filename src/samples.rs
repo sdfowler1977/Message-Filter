@@ -1,31 +1,41 @@
 use super::{json, run, V};
 
-// The same synthetic examples drive the phone's Test panel and desktop checks.
-// They deliberately use current preferences and never touch the user's inbox.
+// Examples are inputs only, never rules or inbox records.
 pub(super) fn samples(request: &V) -> Result<V, String> {
     let mut results = Vec::new();
     for (label, sender, text) in [
         (
-            "702 · Code",
-            "+1 (702) 555-0143",
-            "Your verification code is 638251",
+            "Health pitch",
+            "Marketplace",
+            "Healthcare plans for sale. Get a free quote today. Reply STOP to opt out.",
         ),
-        ("813 · Hello", "8135550111", "Dinner tomorrow?"),
-        ("813 · Bank", "8135550111", "Payment received"),
+        (
+            "Clinic",
+            "Clinic",
+            "Healthcare appointment reminder for tomorrow. Reply STOP to unsubscribe.",
+        ),
+        (
+            "Tree service",
+            "Local services",
+            "Tree trimming available this week. Free estimate! Text STOP to end.",
+        ),
+        (
+            "Bank",
+            "Bank",
+            "Payment received on your card ending 1234. Reply STOP to opt out.",
+        ),
+        ("Personal", "Friend", "Can you stop for coffee after work?"),
         (
             "Scam",
-            "4155550183",
+            "Unknown",
             "Claim your prize at https://example.invalid",
         ),
-        ("Personal", "4155550183", "Coffee after work?"),
-        ("Short code", "48293", "Your login code is 41082"),
     ] {
         let sms = run(
-            &json!({"op":"classify","rules":request["rules"],"attack":request["attack"],
-            "message":[sender,text]}),
+            &json!({"op":"classify","rules":request["rules"],"filters":request["filters"],
+            "attack":request["attack"],"message":[sender,text]}),
         )?;
-        let call = run(&json!({"op":"call","rules":request["rules"],"number":sender}))?;
-        results.push(json!({"title":label,"sender":sender,"body":text,"sms":sms,"call":call}));
+        results.push(json!({"title":label,"sender":sender,"body":text,"sms":sms}));
     }
     Ok(V::Array(results))
 }

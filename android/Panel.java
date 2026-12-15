@@ -511,7 +511,7 @@ public class Panel extends Activity {
   void inbox() throws Exception {
     LinearLayout controls = box(true);
     weight(
-        controls, button(filter.isEmpty() ? "Filters" : filter, !filter.isEmpty(), this::filters));
+        controls, button(filter.isEmpty() ? "Filters" : filter, !filter.isEmpty(), this::inboxFilters));
     weight(
         controls,
         button(
@@ -679,7 +679,7 @@ public class Panel extends Activity {
     if (count > size) pager(count, size);
   }
 
-  void filters() {
+  void inboxFilters() {
     LinearLayout l = sheet();
     Dialog d = popup("Filters", l);
     for (String f :
@@ -832,7 +832,7 @@ public class Panel extends Activity {
   }
 
   static final String[] textArea = {"Allow", "Sales risk", "Block"};
-  static final String[] callArea = {"Ring", "Silence", "Reject"};
+
 
   void areaHistory(Dialog parent) {
     background(
@@ -875,20 +875,8 @@ public class Panel extends Activity {
                           + group.optInt("other")
                           + " other",
                       () -> {
-                        JSONArray prefs =
-                            query(
-                                "SELECT kind,category FROM rules WHERE kind IN ('Area','Calls') AND"
-                                    + " value=?",
-                                code);
-                        int sms = 0, calls = 0;
-                        for (int j = 0; j < prefs.length(); j++) {
-                          JSONArray pref = prefs.getJSONArray(j);
-                          int n = pref.getInt(1);
-                          if (pref.getString(0).equals("Area")) sms = n == 4 ? 2 : n;
-                          else calls = n;
-                        }
                         d.dismiss();
-                        areaEdit(parent, code, sms, calls);
+                        areaEdit(parent, code);
                       });
                 }
               });
@@ -896,141 +884,89 @@ public class Panel extends Activity {
         });
   }
 
+  void ruleSwitch(LinearLayout parent, long id, boolean enabled, String title, Task edit) {
+    LinearLayout line = box(true);
+    TextView entry = button(title, false, edit);
+    entry.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+    entry.setPadding(dp(14), dp(8), dp(14), dp(8));
+    entry.setAlpha(enabled ? 1f : .58f);
+    weight(line, entry);
+    Switch sw = new Switch(this);
+    sw.setChecked(enabled);
+    sw.setContentDescription("Enable " + title);
+    sw.setMinHeight(dp(48));
+    sw.setOnCheckedChangeListener((v, active) -> safe(() -> {
+      db.execSQL("UPDATE rules SET enabled=? WHERE id=?", new Object[] {active ? 1 : 0, id});
+      entry.setAlpha(active ? 1f : .58f);
+    }));
+    line.addView(sw);
+    add(parent, line);
+  }
+
   void areas() throws Exception {
     LinearLayout l = sheet();
     Dialog dialog = popup("Area codes", l);
-    android.app.role.RoleManager manager = getSystemService(android.app.role.RoleManager.class);
-    String role = android.app.role.RoleManager.ROLE_CALL_SCREENING;
-    boolean enabled = manager.isRoleHeld(role);
-    l.addView(
-        label(
-            "All texts still run through content filters. Allow keeps the result. Sales risk moves"
-                + " only ordinary unmatched texts to Promotion. Block sends texts to Junk and"
-                + " preserves the content verdict.",
-            14,
-            SOFT));
-    add(l, button("Add area code", true, () -> areaEdit(dialog, "", 0, 0)));
-    item(l, "Review area history", () -> areaHistory(dialog));
-    JSONArray view =
-        query(
-            "SELECT value,max(CASE WHEN kind='Area' THEN category ELSE 0 END),max(CASE WHEN"
-                + " kind='Calls' THEN category ELSE 0 END) FROM rules WHERE kind IN"
-                + " ('Area','Calls') GROUP BY value ORDER BY value");
+    filterSwitch(l, "areas", "Use area rules for SMS", true);
+    add(l, label("Enter any North American area code. Allow keeps content filtering. Sales risk"
+        + " moves unmatched texts to Promotion. Block sends texts to Junk. Trusted senders are exempt.",
+        14, SOFT));
+    add(l, button("Add area code", true, () -> areaEdit(dialog, "")));
+    JSONArray view = query("SELECT value,category,id,enabled FROM rules WHERE kind='Area' ORDER BY value");
+    if (view.length() == 0) add(l, label("No area codes configured", 16, AQUA));
     for (int i = 0; i < view.length(); i++) {
       JSONArray row = view.getJSONArray(i);
       String code = row.getString(0);
-      int sms = row.getInt(1) == 4 ? 2 : row.getInt(1), call = row.getInt(2);
-      item(
-          l,
-          code + "     " + textArea[sms] + "    /    " + callArea[call],
-          () -> areaEdit(dialog, code, sms, call));
+      int action = row.getInt(1);
+      ruleSwitch(l, row.getLong(2), row.getInt(3) == 1, code + "   ·   "
+          + textArea[action == 4 ? 2 : action], () -> areaEdit(dialog, code));
     }
-    l.addView(
-        label(
-            "Incoming calls  ·  "
-                + (enabled ? "Screening enabled" : "Screening off")
-                + "\n"
-                + "Saved contacts normally bypass Android screening. Failed caller verification"
-                + " silences otherwise ringing calls. Exact trusted numbers always ring.",
-            14,
-            SOFT));
-    item(
-        l,
-        enabled ? "Manage screening" : "Enable call screening",
-        () -> {
-          if (!manager.isRoleAvailable(role))
-            throw new Exception("Call screening is unavailable on this device");
-          dialog.dismiss();
-          startActivityForResult(
-              enabled
-                  ? new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-                  : manager.createRequestRoleIntent(role),
-              21);
-        });
-    item(l, "Test a number", this::test);
-    if (!get("lastCall").isEmpty()) l.addView(label("Last decision\n" + get("lastCall"), 13, SOFT));
+    item(l, "Review area history", () -> areaHistory(dialog));
+    item(l, "Test a message", this::test);
   }
 
-  void areaEdit(Dialog parent, String code, int sms, int calls) {
+  void areaEdit(Dialog parent, String code) throws Exception {
     LinearLayout l = sheet();
     Dialog d = popup("Area rule", l);
-    EditText e = field("Three digits", code);
+    JSONArray saved = query("SELECT category,id FROM rules WHERE kind='Area' AND value=?", code);
+    boolean existing = saved.length() > 0;
+    int value = existing ? saved.getJSONArray(0).getInt(0) : 0;
+    EditText e = field("Three-digit area code", code);
     e.setInputType(InputType.TYPE_CLASS_NUMBER);
-    e.setEnabled(code.isEmpty());
+    e.setEnabled(!existing);
     add(l, e);
-    int[] values = {sms, calls};
-    for (int i = 0; i < 2; i++) {
-      int index = i;
-      String[] names = i == 0 ? textArea : callArea;
-      l.addView(label(i == 0 ? "Texts" : "Calls", 16, AQUA));
-      LinearLayout line = box(true);
-      for (int n = 0; n < 3; n++) {
-        int val = n;
-        weight(
-            line,
-            button(
-                names[n],
-                values[i] == n,
-                () -> {
-                  values[index] = val;
-                  for (int k = 0; k < 3; k++) {
-                    TextView t = (TextView) line.getChildAt(k);
-                    t.setTextColor(k == val ? BG : INK);
-                    t.setBackground(surface(k == val ? AQUA : CARD, 22));
-                  }
-                }));
-      }
-      add(l, line);
+    int[] selected = {value == 4 ? 2 : value};
+    LinearLayout choices = box(true);
+    for (int i = 0; i < textArea.length; i++) {
+      int val = i;
+      weight(choices, button(textArea[i], selected[0] == i, () -> {
+        selected[0] = val;
+        for (int k = 0; k < choices.getChildCount(); k++) {
+          TextView t = (TextView) choices.getChildAt(k);
+          t.setTextColor(k == val ? BG : INK);
+          t.setBackground(surface(k == val ? AQUA : CARD, 22));
+        }
+      }));
     }
-    add(
-        l,
-        button(
-            "Save area rule",
-            true,
-            () -> {
-              String digits = e.getText().toString();
-              JSONArray text = a("Area", digits, values[0] == 2 ? 4 : values[0]),
-                  call = a("Calls", digits, values[1]);
-              invoke("validate", "rule", text);
-              invoke("validate", "rule", call);
-              db.beginTransaction();
-              try {
-                rule(text);
-                rule(call);
-                db.setTransactionSuccessful();
-              } finally {
-                db.endTransaction();
-              }
-              d.dismiss();
-              parent.dismiss();
-              show();
-              areas();
-              toast("Saved for new messages and calls");
-            }));
-    item(
-        l,
-        "Preview text changes",
-        () -> previewArea(a("Area", e.getText().toString(), values[0] == 2 ? 4 : values[0])));
-    if (!code.isEmpty()
-        && query("SELECT 1 FROM rules WHERE kind IN ('Area','Calls') AND value=?", code).length()
-            > 0)
-      item(
-          l,
-          "Remove " + code,
-          () ->
-              confirm(
-                  "Remove " + code + "?",
-                  "Remove the area preferences for both calls and texts. Regular filters stay"
-                      + " active.",
-                  () -> {
-                    db.execSQL(
-                        "DELETE FROM rules WHERE value=? AND kind IN ('Area','Calls')",
-                        new Object[] {code});
-                    d.dismiss();
-                    parent.dismiss();
-                    show();
-                    areas();
-                  }));
+    add(l, choices);
+    add(l, button("Save and enable", true, () -> {
+      String digits = e.getText().toString().trim();
+      if (!existing && query("SELECT 1 FROM rules WHERE kind='Area' AND value=?", digits).length() > 0)
+        throw new Exception("That area is already listed. Tap it to edit.");
+      rule(a("Area", digits, selected[0] == 2 ? 4 : selected[0]));
+      d.dismiss();
+      parent.dismiss();
+      areas();
+      toast(filters().optBoolean("areas", true) ? "Saved for new texts" : "Saved · area rules are paused");
+    }));
+    item(l, "Preview changes", () -> previewArea(a("Area", e.getText().toString().trim(),
+        selected[0] == 2 ? 4 : selected[0])));
+    if (existing) item(l, "Remove " + code, () -> confirm("Remove " + code + "?",
+        "New messages will use the remaining rules. Existing messages stay in place.", () -> {
+          db.execSQL("DELETE FROM rules WHERE kind='Area' AND value=?", new Object[] {code});
+          d.dismiss();
+          parent.dismiss();
+          areas();
+        }));
   }
 
   void previewArea(JSONArray rule) throws Exception {
@@ -1047,70 +983,145 @@ public class Panel extends Activity {
         });
   }
 
+  void setOption(String key, boolean value) throws Exception {
+    p.edit().putString("filterOptions", filters().put(key, value).toString()).apply();
+  }
+
+  void filterSwitch(LinearLayout l, String key, String title, boolean def) throws Exception {
+    Switch sw = new Switch(this);
+    sw.setText(title);
+    sw.setTextColor(INK);
+    sw.setMinHeight(dp(48));
+    sw.setTextSize(16);
+    sw.setChecked(filters().optBoolean(key, def));
+    sw.setOnCheckedChangeListener((v, b) -> safe(() -> setOption(key, b)));
+    add(l, sw);
+  }
+
+  void filterSettings() throws Exception {
+    LinearLayout l = sheet();
+    Dialog d = popup("Filter settings", l);
+    filterSwitch(l, "keywords", "Use my keywords", true);
+    filterSwitch(l, "areas", "Use area rules for SMS", true);
+    filterSwitch(l, "learning", "Use learned corrections", true);
+    add(l, label("Automatic filtering", 16, AQUA));
+    filterSwitch(l, "automatic", "Use built-in message checks", true);
+    filterSwitch(l, "protect", "Protect codes, payments and reminders", true);
+    filterSwitch(l, "junkOffers", "Send sales with opt-out wording to Junk", false);
+    add(l, label("Opt-out wording alone keeps the normal result. Sales with opt-out wording go"
+        + " to Promotion unless you switch on Junk. Protection applies to keywords, not an explicit"
+        + " sender, phrase, pattern or area block.", 14, SOFT));
+    add(l, label("Edit detection lists", 16, AQUA));
+    add(l, label("Pause a list or edit its terms. Switching off built-in checks pauses all lists,"
+        + " including automatic alert protection and sales detection.", 14, SOFT));
+    JSONArray lists = (JSONArray) invoke("filter_lists");
+    JSONObject opts = filters();
+    JSONObject paused = opts.optJSONObject("paused");
+    for (int i = 0; i < lists.length(); i++) {
+      JSONObject group = lists.getJSONObject(i);
+      boolean off = paused != null && paused.optBoolean(group.getString("key"));
+      item(l, group.getString("title") + (off ? "   ·   Paused" : ""), () -> editList(group, d));
+    }
+    item(l, "Preview history", () -> preview(null));
+  }
+
+  void editList(JSONObject group, Dialog parent) throws Exception {
+    String key = group.getString("key"), defaults = group.getString("terms");
+    JSONObject opts = filters();
+    JSONObject paused = opts.optJSONObject("paused"), terms = opts.optJSONObject("terms");
+    LinearLayout l = sheet();
+    Dialog d = popup(group.getString("title"), l);
+    Switch active = new Switch(this);
+    active.setText("Use this list");
+    active.setTextColor(INK);
+    active.setMinHeight(dp(48));
+    active.setChecked(paused == null || !paused.optBoolean(key));
+    add(l, active);
+    add(l, label("One term per line. An empty list matches nothing. Save affects new messages.", 14, SOFT));
+    EditText e = field("One term per line", terms == null ? defaults : terms.optString(key, defaults));
+    e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+    e.setMaxLines(10);
+    e.setMinLines(4);
+    e.setGravity(Gravity.TOP | Gravity.START);
+    add(l, e);
+    add(l, button("Save list", true, () -> {
+      JSONObject updated = filters();
+      JSONObject values = updated.optJSONObject("terms");
+      JSONObject off = updated.optJSONObject("paused");
+      if (values == null) values = j();
+      if (off == null) off = j();
+      values.put(key, e.getText().toString().trim());
+      off.put(key, !active.isChecked());
+      updated.put("terms", values).put("paused", off);
+      p.edit().putString("filterOptions", updated.toString()).apply();
+      d.dismiss();
+      parent.dismiss();
+      filterSettings();
+    }));
+    item(l, "Load original terms", () -> e.setText(defaults));
+  }
+
   void rulesPage() throws Exception {
     LinearLayout row = box(true);
-    weight(row, button("Add rule", true, () -> editor(a("Phrase", "", 4))));
+    weight(row, button("Add keyword", true, () -> editor(a("Keyword", "", 4))));
     weight(row, button("Area codes", false, this::areas));
-    weight(row, button("Reclassify", false, () -> preview(null)));
     add(body, row);
-    JSONArray rs =
-        query(
-            "SELECT kind,value,category,id FROM rules WHERE kind NOT IN ('Area','Calls') ORDER BY"
-                + " id DESC");
-    int size = capacity(79);
-    if (offset >= rs.length()) offset = 0;
+    LinearLayout more = box(true);
+    weight(more, button("Other rule", false, () -> editor(a("Phrase", "", 4))));
+    weight(more, button("Filter settings", false, this::filterSettings));
+    add(body, more);
+    JSONArray rs = query("SELECT kind,value,category,id,enabled FROM rules WHERE kind!='Area' AND "
+        + MESSAGE_RULES + " ORDER BY id DESC");
+    ScrollView scroll = new ScrollView(this);
     LinearLayout list = box(false);
-    body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+    scroll.addView(list);
+    body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    JSONObject opts = filters();
+    if (!opts.optBoolean("keywords", true))
+      add(list, label("Keywords are paused in Filter settings.", 14, AQUA));
     if (rs.length() == 0) {
-      list.setGravity(Gravity.CENTER);
-      list.addView(label("No personal rules yet", 20, INK));
-      list.addView(
-          label(
-              "Trust a sender, match a phrase or use a pattern. Trust and sender rules take"
-                  + " priority over phrases. Area rules retain the content verdict.",
-              15,
-              SOFT));
+      add(list, label("No personal rules yet", 19, INK));
+      add(list, label("Add a keyword or phrase for unwanted offers. For a broad topic, require"
+          + " sales or opt-out wording. Trust a sender under Other rule.", 15, SOFT));
     }
-    for (int i = offset; i < Math.min(rs.length(), offset + size); i++) {
-      JSONArray r = rs.getJSONArray(i);
-      int k = r.getInt(2);
-      TextView t =
-          button(
-              r.getString(0) + "    ·    " + cats[k] + "\n" + r.getString(1),
-              false,
-              () -> editor(r));
-      t.setMaxLines(2);
-      t.setEllipsize(TextUtils.TruncateAt.END);
-      t.setTextColor(tint[k]);
-      t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-      t.setPadding(dp(18), dp(9), dp(18), dp(9));
-      add(list, t);
+    for (int i = 0; i < rs.length(); i++) {
+      JSONArray rule = rs.getJSONArray(i);
+      String type = rule.getString(0);
+      ruleSwitch(list, rule.getLong(3), rule.getInt(4) == 1,
+          rule.getString(1) + "\n" + (type.equals("Lead") ? "Sales keyword" : type)
+              + "   ·   " + cats[rule.getInt(2)], () -> editor(rule));
     }
-    if (rs.length() > size) pager(rs.length(), size);
+    item(body, "Preview and reclassify history", () -> preview(null));
   }
 
   void editor(JSONArray r) throws Exception {
     LinearLayout l = sheet();
-    Dialog d = popup("Rule", l);
     String[] kind = {r.getString(0)};
+    boolean keyword = kind[0].equals("Keyword") || kind[0].equals("Lead");
+    Dialog d = popup(keyword ? "Keyword" : "Rule", l);
     int[] cat = {r.getInt(2)};
-    EditText e = field("Sender, phrase or regex", r.getString(1));
-    String[] kinds = {"Trust", "Sender", "Phrase", "Pattern"};
+    EditText e = field(keyword ? "Word or phrase" : "Sender, phrase or regex", r.getString(1));
+    String[] kinds = {"Trust", "Sender", "Phrase", "Pattern", "Keyword", "Lead"};
     TextView type = button(kind[0], false, () -> {}),
         target = button(cats[cat[0]], false, () -> {});
-    type.setOnClickListener(
-        v ->
-            choose(
-                "Match by",
-                kinds,
-                i -> {
-                  kind[0] = kinds[i];
-                  type.setText(kind[0]);
-                  if (i == 0) {
-                    cat[0] = 0;
-                    target.setText(cats[0]);
-                  }
-                }));
+    Switch context = new Switch(this);
+    if (keyword) {
+      add(l, label("Match whole words, ignoring capitalization and punctuation.", 14, SOFT));
+      context.setText("Require sales or opt-out wording");
+      context.setTextColor(INK);
+      context.setMinHeight(dp(48));
+      context.setChecked(kind[0].equals("Lead"));
+    } else {
+      type.setOnClickListener(v -> choose("Match by", kinds, i -> {
+        kind[0] = kinds[i];
+        type.setText(kind[0]);
+        if (i == 0) {
+          cat[0] = 0;
+          target.setText(cats[0]);
+        }
+      }));
+      add(l, type);
+    }
     target.setOnClickListener(
         v -> {
           if (kind[0].equals("Trust")) toast("Trusted senders go to General");
@@ -1123,26 +1134,23 @@ public class Panel extends Activity {
                   target.setText(cats[i]);
                 });
         });
-    add(l, type);
     add(l, e);
+    if (keyword) add(l, context);
+    add(l, label("Send matching texts to", 14, AQUA));
     add(l, target);
-    l.addView(
-        label(
-            "Patterns are case insensitive. A changed value adds a new rule. Remove the old rule if"
-                + " you no longer need it.",
-            14,
-            SOFT));
-    add(
-        l,
-        button(
-            "Preview matches",
-            true,
-            () -> {
-              JSONArray proposal = a(kind[0], e.getText().toString().trim(), cat[0]);
-              invoke("validate", "rule", proposal);
-              d.dismiss();
-              preview(proposal);
-            }));
+    if (keyword) {
+      add(l, label("For broad terms, require a sales cue or an opt-out line. You can edit both"
+          + " lists in Filter settings. Avoid a standalone STOP rule if you want bank alerts.", 14, SOFT));
+      JSONObject opts = filters();
+      if (!opts.optBoolean("keywords", true)) add(l, label("All keywords are currently paused.", 14, AQUA));
+    } else add(l, label("Patterns ignore capitalization. Sender rules take priority over text rules.", 14, SOFT));
+    add(l, button("Preview matches", true, () -> {
+      if (keyword) kind[0] = context.isChecked() ? "Lead" : "Keyword";
+      JSONArray proposal = a(kind[0], e.getText().toString().trim(), cat[0]);
+      invoke("validate", "rule", proposal);
+      d.dismiss();
+      preview(proposal, r.optLong(3, -1));
+    }));
     if (r.length() > 3)
       item(
           l,
@@ -1159,10 +1167,14 @@ public class Panel extends Activity {
   }
 
   void preview(JSONArray r) {
+    preview(r, -1);
+  }
+
+  void preview(JSONArray r, long original) {
     background(
         () -> {
           StringBuilder samples = new StringBuilder();
-          int changed = bulk(false, r, samples);
+          int changed = bulk(false, r, samples, original);
           runOnUiThread(
               () -> {
                 if (!active) return;
@@ -1187,7 +1199,7 @@ public class Panel extends Activity {
                       l,
                       "Save for future messages",
                       () -> {
-                        rule(r);
+                        saveRule(r, original, true);
                         d.dismiss();
                         show();
                       });
@@ -1198,7 +1210,7 @@ public class Panel extends Activity {
                         true,
                         () -> {
                           d.dismiss();
-                          background(() -> bulk(true, r) + " category changes");
+                          background(() -> bulk(true, r, null, original) + " category changes");
                         }));
               });
           return "Preview ready";
@@ -1221,7 +1233,7 @@ public class Panel extends Activity {
       weight(row, button(sample.getString("title"), false, () -> {
         sender.setText(sample.getString("sender"));
         message.setText(sample.getString("body"));
-        showTest(answer, sample.getJSONObject("call"), sample.getJSONObject("sms"));
+        showTest(answer, sample.getJSONObject("sms"));
       }));
     }
     TextWatcher reset = new TextWatcher() {
@@ -1235,11 +1247,8 @@ public class Panel extends Activity {
     add(l, message);
     add(l, button("Run filter", true, () -> {
       String number = sender.getText().toString().trim(), body = message.getText().toString();
-      if (number.isEmpty() && body.trim().isEmpty()) throw new Exception("Enter a sender or message");
-      JSONObject call = (JSONObject) invoke("call", "number", number, "rules", rules());
-      JSONObject sms = body.trim().isEmpty() ? null :
-          (JSONObject) invoke("classify", "message", a(number, body));
-      showTest(answer, call, sms);
+      if (body.trim().isEmpty()) throw new Exception("Enter a message to test");
+      showTest(answer, (JSONObject) invoke("classify", "message", a(number, body)));
     }));
     add(l, answer);
     item(l, "Ask about this sample", () -> {
@@ -1249,9 +1258,8 @@ public class Panel extends Activity {
     popup("Filter test", l);
   }
 
-  void showTest(TextView answer, JSONObject call, JSONObject sms) throws Exception {
-    answer.setText("Calls · " + call.getString("action") + " (" + call.getString("reason") + ")"
-        + (sms == null ? "" : "\nTexts · " + sms.getString("name") + "\n" + sms.getString("reason")));
+  void showTest(TextView answer, JSONObject sms) throws Exception {
+    answer.setText(sms.getString("name") + "\n" + sms.getString("reason"));
   }
 
   void stats() throws Exception {
@@ -1322,9 +1330,8 @@ public class Panel extends Activity {
     Dialog d = popup("Message access", l);
     l.addView(
         label(
-            "Filter new SMS locally. You can try rules and examples before granting access. History"
-                + " and chats are optional. 702 starts in Junk. 813 flags possible sales. Review"
-                + " area codes below.",
+            "Filter messages locally. Test examples without granting access. Add keywords and"
+                + " area codes in Rules. No area codes are blocked by default.",
             15,
             SOFT));
     add(l, button("Try sample messages", true, this::test));
@@ -1347,7 +1354,7 @@ public class Panel extends Activity {
                 new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
         });
-    item(l, "Area codes & calls", this::areas);
+    item(l, "Area codes", this::areas);
     item(l, "History & backup", this::data);
     item(l, "Chat apps & duplicate alerts", this::chats);
     item(l, "Models", this::modelsPanel);
@@ -1366,7 +1373,8 @@ public class Panel extends Activity {
                 + " uninstalling.",
             13,
             SOFT));
-    item(l, "Area codes & calls", this::areas);
+    item(l, "Area codes", this::areas);
+    item(l, "Filter settings", this::filterSettings);
     item(l, "Message access", this::setup);
     item(l, "Default SMS app", this::smsRole);
     item(l, "Chat apps & duplicate alerts", this::chats);
@@ -1729,15 +1737,12 @@ public class Panel extends Activity {
                   ? "Alerts enabled"
                   : "Allow notifications to see new alerts")
               + "\n"
-              + (getSystemService(android.app.role.RoleManager.class)
-                      .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
-                  ? "Call screening enabled"
-                  : "Open Area codes to enable call screening")
+              + "Manage keywords and area codes in Rules"
               + "\n"
               + p.getInt("misses", 0)
               + " missed junk reports");
       item(l, "Message access", this::setup);
-      item(l, "Area codes & calls", this::areas);
+      item(l, "Area codes", this::areas);
     }
     item(
         l,

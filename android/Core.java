@@ -38,11 +38,24 @@ class Core {
     db.execSQL(
         "CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,kind TEXT,value TEXT,category"
             + " INTEGER,UNIQUE(kind,value))");
-    if (!p.getBoolean("areaDefaults", false)) {
-      db.execSQL(
-          "INSERT OR IGNORE INTO rules(kind,value,category) VALUES"
-              + " ('Area','702',4),('Calls','702',2),('Area','813',1),('Calls','813',1)");
-      p.edit().putBoolean("areaDefaults", true).apply();
+    if (db.getVersion() < 2) {
+      db.beginTransaction();
+      try {
+        db.execSQL("ALTER TABLE rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
+        // Version 1 inserted two paired presets before the first user rule.
+        // Edits used INSERT OR REPLACE and therefore received new row IDs.
+        // Retain the untouched preset rows outside the active rule collection.
+        if (p.getBoolean("areaDefaults", false))
+          db.execSQL("UPDATE rules SET kind='PresetArchive',enabled=0 WHERE kind='Area'"
+              + " AND EXISTS (SELECT 1 FROM rules AS pair WHERE pair.kind='Calls'"
+              + " AND pair.value=rules.value AND pair.id=rules.id+1 AND"
+              + " ((rules.id=1 AND rules.category=4 AND pair.category=2) OR"
+              + " (rules.id=3 AND rules.category=1 AND pair.category=1)))");
+        db.setVersion(2);
+        db.setTransactionSuccessful();
+      } finally {
+        db.endTransaction();
+      }
     }
   }
 
@@ -82,25 +95,51 @@ class Core {
     return out;
   }
 
+  static final String MESSAGE_RULES = "kind NOT IN ('Calls','PresetArchive')";
+
   static JSONArray rules() {
-    return query("SELECT kind,value,category FROM rules ORDER BY id");
+    return query("SELECT kind,value,category FROM rules WHERE enabled=1 AND " + MESSAGE_RULES + " ORDER BY id");
+  }
+
+  static JSONArray savedRules() {
+    return query("SELECT kind,value,category,enabled FROM rules WHERE " + MESSAGE_RULES + " ORDER BY id");
+  }
+
+  static JSONObject filters() throws JSONException {
+    return new JSONObject(p.getString("filterOptions", "{}"));
   }
 
   static Object invoke(String op, Object... fields) throws Exception {
     JSONObject req = j(fields).put("op", op);
     if (op.equals("areas") || op.equals("classify") || op.equals("batch")
         || op.equals("preview") || op.equals("samples"))
-      req.put("rules", rules()).put("attack", on("attack"));
+      req.put("rules", rules()).put("filters", filters()).put("attack", on("attack"));
     JSONObject r = new JSONObject(call(req.toString()));
     if (r.has("error")) throw new IllegalArgumentException(r.getString("error"));
     return r.get("result");
   }
 
   static void rule(JSONArray r) throws Exception {
+    saveRule(r, -1, true);
+  }
+
+  static void saveRule(JSONArray r, long original, boolean enabled) throws Exception {
     invoke("validate", "rule", r);
-    db.execSQL(
-        "INSERT OR REPLACE INTO rules(kind,value,category) VALUES(?,?,?)",
-        new Object[] {r.getString(0), r.getString(1), r.getInt(2)});
+    if ("Calls".equals(r.getString(0))) throw new Exception("Only message rules are supported");
+    db.beginTransaction();
+    try {
+      if (original > 0) {
+        if (query("SELECT id FROM rules WHERE kind=? AND value=? AND id<>?",
+                r.getString(0), r.getString(1), "" + original).length() > 0)
+          throw new Exception("That rule already exists. Edit the saved rule instead.");
+        db.execSQL("DELETE FROM rules WHERE id=?", new Object[] {original});
+      }
+      db.execSQL("INSERT OR REPLACE INTO rules(kind,value,category,enabled) VALUES(?,?,?,?)",
+          new Object[] {r.getString(0), r.getString(1), r.getInt(2), enabled ? 1 : 0});
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
   }
 
   static final String cols = "sender,body,category,stamp,source,reason,seen,archived,id";
@@ -249,11 +288,16 @@ class Core {
   }
 
   static int bulk(boolean apply, JSONArray rule, StringBuilder samples) throws Exception {
+    return bulk(apply, rule, samples, -1);
+  }
+
+  static int bulk(boolean apply, JSONArray rule, StringBuilder samples, long original) throws Exception {
     int changed = 0;
     long last = 0;
     db.beginTransaction();
     try {
-      if (apply && rule != null) rule(rule);
+      // Preview uses the same rule replacement as Save and rolls it back.
+      if (rule != null) saveRule(rule, original, true);
       while (true) {
         JSONArray rows =
             query(
@@ -262,9 +306,7 @@ class Core {
                     + " FROM messages WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",
                 "" + last);
         if (rows.length() == 0) break;
-        JSONArray results =
-            (JSONArray)
-                invoke(!apply && rule != null ? "preview" : "batch", "rows", rows, "rule", rule);
+        JSONArray results = (JSONArray) invoke("batch", "rows", rows);
         for (int i = 0; i < rows.length(); i++) {
           JSONArray m = rows.getJSONArray(i);
           last = m.getLong(8);
@@ -291,7 +333,7 @@ class Core {
                 new Object[] {cat, d.getString("reason"), last});
         }
       }
-      db.setTransactionSuccessful();
+      if (apply) db.setTransactionSuccessful();
       return changed;
     } finally {
       db.endTransaction();

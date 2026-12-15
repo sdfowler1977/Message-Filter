@@ -1,20 +1,26 @@
 # Message Filter
 
-[Install Message Filter Test 1.2.0](distribution/Message-Filter-Test.apk) · [Device checks](TESTING.md) · [Original 1.1.1 installer](distribution/Message-Filter.apk)
+[Install Message Filter Test 1.3.0](distribution/Message-Filter-Test.apk) · [Device checks](TESTING.md)
 
-**Try it without permissions.** Choose **Test → Scam → Ask about this sample → Ask**. The test package `local.filter.test` has its own signing key and data. It can run beside `local.filter`. Keeping both installed does not copy settings, keys or messages between them.
+Message Filter is an Android SMS inbox with optional chat notification indexing. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
-A local SMS inbox and incoming call screener for Android 10 and later, ARM64 and x86-64. The Rust engine is shared by the phone and the line-oriented command-line program. Android framework bindings implement the activity, telephony services, notification listener, private SQLite storage, keystore and optional device model.
+**Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run filter**. No area codes or personal keywords are preselected.
 
-## First use
+## Managing unwanted messages
 
-1. In Settings → Message access enable incoming SMS and alerts. History import is separate. Test accepts a number alone or a number and message.
-2. Open Rules → Area codes. The initial 702 rule sends texts to Junk and rejects calls. The 813 rule sends otherwise unclassified texts to Promotion and silences calls. Both can be edited or removed. Enable screening to handle incoming calls that Android forwards. Contacts generally bypass the screening service. The app does not request your address book.
-3. Allow keeps the regular content decision. Block records that decision and moves the text to Junk. Exact trusted numbers are exceptions. A displayed area code is not proof of origin. A failed carrier verification can silence otherwise ringing calls. Short codes, international numbers outside +1 and non-phone chat names do not match area rules.
-4. Open a message to correct a category, inspect a proposed rule, trust a number or request model review. Preview shows category changes before reclassification. Reclassifying history also applies the other current rules. Archive is reversible and separate from the system SMS database.
-5. Settings → Models checks the system model or downloads it when offered. Optional device review runs when you open a message. Supply your own provider key and exact model ID to request a second opinion. Review the text shown before sending. No cloud calls happen on receipt. Guide works offline. Provider answers cannot send messages or install rules.
-6. For chats turn on Hub, enable notification access and choose apps. Only message notifications with visible text can be indexed. Dismissal cannot guarantee silence. Switch the SMS role only for text-only use. MMS retrieval, attachments and RCS are unsupported. Use your usual SMS app for multimedia.
-7. CSV and configuration files contain readable private data. Backups use password-derived AES-GCM with authenticated blocks. Restore merges messages and rules and applies included preferences. Credentials, chat source permissions, call metadata and ideas stay local.
+- **Rules → Add keyword** matches whole words or phrases, ignoring case and punctuation. Pick a category. For a broad topic, enable **Require sales or opt-out wording**. Preview the change and save for future messages or reclassify the existing inbox. Tap an existing rule to edit it. Its switch pauses or resumes it.
+- **Rules → Area codes** controls SMS only. Enter a North American area code. **Allow** keeps normal filtering. **Sales risk** moves unmatched ordinary texts to Promotion. **Block** routes texts to Junk and shows the content verdict. Exact trusted numbers are exceptions. Area rules do not cover chat names, short codes or numbers outside +1.
+- **Rules → Filter settings** controls area rules, keywords, learned corrections, automatic checks and alert protection. Open a detection list to edit its terms or pause it. An empty list matches nothing. **Load original terms** loads the initial wording into the editor. Save to apply it.
+- **Rules → Other rule** supports exact trusted senders, sender overrides, literal substring phrases and regular expressions. These advanced rules and exact learned corrections take precedence over contextual keyword protection. Use the keyword editor for broad business topics.
+- **Settings → Message access** enables incoming SMS and alerts. History import and notification access are optional. Use your existing messaging app for MMS attachments and RCS. The test package `local.filter.test` updates the earlier test build in place and remains separate from the original `local.filter` package.
+
+## Why STOP alone is insufficient
+
+With initial settings a recognized opt-out line alone does not move a message into Promotion or Junk. Sales language with an opt-out goes to Promotion. An optional switch sends that combination to Junk. Recognized banking, code and service texts are protected by default from keyword and opt-out filtering. An explicit area block, a stronger scam signal or a higher-priority personal rule can still apply. Choosing an unrestricted keyword such as “stop” may catch ordinary conversations.
+
+For example, create a **healthcare** keyword, require sales or opt-out wording and choose **Junk**. Test the synthetic pitch and appointment reminder. Add a separate **tree trimming** keyword if desired. Neither term is installed as a personal rule.
+
+On upgrade, the untouched example pairs from the earlier test build are retired. Personal rules stay in the database. Area codes restored from old backups are imported paused for review, since those backups cannot distinguish old presets from saved choices. New encrypted backups include the rule switches and detection lists. CSV and configuration exports are readable private data. API keys stay on the phone.
 
 ## Model review
 
@@ -28,7 +34,7 @@ Choose **Settings → Models**. AICore availability and the reported model name 
 
 Save the exact model ID and your own API key to select the preferred provider. OpenAI supports Responses and Chat Completions. Anthropic uses Messages. Each preview shows the destination, model and exact prompt. Close the preview to stay local. **Send to** is the only provider submission path. Message text can contain sensitive data even when the sender field is omitted.
 
-Incoming SMS and selected chat notifications use the Rust filter and locally learned corrections. Call screening never waits for a model. Automatic review on opening a message uses only AICore. Model replies are advisory. The app checks the proposed phrase against the message and compares the category with the content decision before area rules. You can review or edit a proposed rule and preview the effect on history. A disagreement leaves the decision to you.
+Incoming SMS and selected chat notifications use the Rust filter and locally learned corrections. Automatic review on opening a message uses only AICore. Model replies are advisory. The app checks the proposed phrase against the message and compares the category with the content decision before area rules. You can review or edit a proposed rule and preview the effect on history. A disagreement leaves the decision to you.
 
 ## Build a test APK on Windows
 
@@ -54,11 +60,11 @@ Use Linux x86-64 with Java 21, Rust 1.90, the Android NDK r27c, Bash, zip, unzip
 
 The first build fetches the pinned SDK components and libraries. Output is out/Filter.apk. SDK bindings for the optional on-device prompt feature are packaged in the APK. No browser or scripting runtime is required. The shell files are build tools only.
 
-For the headless engine, run cargo run --locked and submit one JSON object per line. Rules have the form [kind, value, category]. Categories 0–4 are General, Promotion, Notification, Transaction and Junk. Area uses 0, 1 and 4. Calls uses 0, 1 and 2 for ring, silence and reject. The headless program has no device database, so pass rules explicitly.
+The Rust command-line program accepts one JSON request per line through `cargo run --locked`. It has no implicit access to the phone. Rules have the form [kind, value, category]. Categories 0–4 are General, Promotion, Notification, Transaction and Junk. Keyword matches whole words. Lead additionally requires sales or opt-out wording.
 
-    {"op":"classify","message":["+17025550123","Your code is 391024"],"rules":[["Area","702",4]]}
-    {"op":"call","number":"8135550102","rules":[["Calls","813",1]]}
-    {"op":"batch","rows":[["Store","Flash sale"],["Bank","Payment received"]]}
+    {"op":"classify","message":["Marketplace","Healthcare. Reply STOP"],"rules":[["Lead","healthcare",4]]}
+    {"op":"batch","rows":[["Store","Flash sale. Reply STOP"],["Bank","Payment received. Reply STOP"]],"filters":{"junkOffers":true}}
+    {"op":"filter_lists"}
 
 ## Area history and recovery
 

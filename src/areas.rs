@@ -10,7 +10,7 @@ struct Group {
     ordinary: usize,
 }
 /// Measure the non-area verdict first. Area policies must never inflate the evidence for themselves.
-pub(crate) fn summarize(rows: &[V], rules: &[Rule], attack: bool) -> V {
+pub(crate) fn summarize(rows: &[V], rules: &[Rule], filters: &Filters) -> V {
     let mut counts: BTreeMap<String, Group> = BTreeMap::new();
     for row in rows {
         if row[2] == "chat" || row[4].as_str().is_some_and(|source| source != "SMS") {
@@ -22,7 +22,7 @@ pub(crate) fn summarize(rows: &[V], rules: &[Rule], attack: bool) -> V {
         };
         let n = number(sender);
         let raw = s(&row[1]);
-        let verdict = content(rules, attack, &n, &fold(raw), raw);
+        let verdict = content(rules, filters, &n, &fold(raw), raw);
         let group = counts.entry(code).or_default();
         group.total += 1;
         group.senders.insert(n);

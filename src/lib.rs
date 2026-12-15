@@ -3,8 +3,10 @@ mod learning;
 mod protocol;
 mod review;
 mod samples;
+mod signals;
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value as V};
+use signals::Filters;
 use std::io::BufRead;
 pub const CATS: [&str; 5] = [
     "General",
@@ -65,7 +67,15 @@ impl Rule {
         let c = v[2].as_u64().unwrap_or(5);
         if !matches!(
             k,
-            "Trust" | "Sender" | "Phrase" | "Pattern" | "Learned" | "Area" | "Calls"
+            "Trust"
+                | "Sender"
+                | "Keyword"
+                | "Lead"
+                | "Phrase"
+                | "Pattern"
+                | "Learned"
+                | "Area"
+                | "Calls"
         ) || x.is_empty()
             || x.len() > 1024
             || c > 4
@@ -93,7 +103,9 @@ impl Rule {
         } else {
             None
         };
-        let text = if matches!(k, "Trust" | "Sender") {
+        let text = if matches!(k, "Keyword" | "Lead") {
+            signals::words(&fold(x))
+        } else if matches!(k, "Trust" | "Sender") {
             number(x)
         } else {
             fold(x)
@@ -128,12 +140,12 @@ fn signature(x: &str) -> String {
 fn decision(c: usize, reason: &str, locked: bool) -> V {
     json!({"category":c,"name":CATS[c],"reason":reason,"locked":locked})
 }
-fn classify(rules: &[Rule], attack: bool, m: &V) -> V {
+fn classify(rules: &[Rule], filters: &Filters, m: &V) -> V {
     let raw = s(&m[1]);
     let b = fold(raw);
     let sender = s(&m[0]);
     let n = number(sender);
-    let mut result = content(rules, attack, &n, &b, raw);
+    let mut result = content(rules, filters, &n, &b, raw);
     let initial = result["name"].clone();
     let why = result["reason"].clone();
     if m[2] == "chat" || m[4].as_str().is_some_and(|x| x != "SMS") {
@@ -174,10 +186,10 @@ fn classify(rules: &[Rule], attack: bool, m: &V) -> V {
     ));
     result
 }
-fn content(rules: &[Rule], attack: bool, n: &str, b: &str, raw: &str) -> V {
+fn content(rules: &[Rule], filters: &Filters, n: &str, b: &str, raw: &str) -> V {
     for kind in ["Trust", "Sender", "Content"] {
         for r in rules.iter().rev().filter(|r| match r.kind.as_str() {
-            "Area" | "Calls" => false,
+            "Area" | "Calls" | "Keyword" | "Lead" => false,
             "Trust" | "Sender" => kind == r.kind,
             _ => kind == "Content",
         }) {
@@ -193,157 +205,18 @@ fn content(rules: &[Rule], attack: bool, n: &str, b: &str, raw: &str) -> V {
     if let Some(result) = learning::similar(rules, b) {
         return result;
     }
-    let has = |xs: &[&str]| xs.iter().any(|x| b.contains(x));
-    let link = has(&[
-        "http:", "https:", "www.", ".com/", ".xyz", ".top/", ".click/", ".ly/", ".info/", ".vip/",
-    ]);
-    let urgency = has(&[
-        "immediately",
-        "act now",
-        "urgent",
-        "suspended",
-        "expires today",
-        "final warning",
-        "unpaid toll",
-        "delivery failed",
-        "incorrect address",
-        "redelivery",
-        "limited time",
-        "account locked",
-    ]);
-    let lure = has(&[
-        "claim your",
-        "you won",
-        "you've won",
-        "you have won",
-        "gift card",
-        "free cash",
-        "lottery",
-        "prize",
-        "guaranteed income",
-        "crypto profit",
-        "cash reward",
-        "earn $",
-        "remote job",
-        "easy money",
-        "congratulations!",
-    ]);
-    let request = b
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word == "fee")
-        || has(&[
-            "verify",
-            "click",
-            "tap ",
-            "pay now",
-            "update your",
-            "confirm your",
-            "reply y",
-            "send money",
-            "login",
-            "log in",
-            "refund",
-            "password",
-            "seed phrase",
-        ]);
-    if (lure && (request || link || urgency))
-        || (urgency && (link || request))
-        || (link
-            && request
-            && has(&[
-                "identity", "bank", "account", "parcel", "package", "wallet", "shipment",
-                "delivery",
-            ]))
-        || has(&[
-            "you won a",
-            "you have won a",
-            "unpaid toll",
-            "send your password",
-            "share your seed phrase",
-            "claim your prize",
-        ])
-    {
-        return decision(4, "Suspicious request or reward", false);
-    }
-    if has(&[
-        "verification code",
-        "one-time",
-        "security code",
-        "otp ",
-        "passcode",
-        "authentication code",
-        "login code",
-        "do not share",
-        "sign-in code",
-    ]) {
-        return decision(2, "Access code", false);
-    }
-    if has(&[
-        "debited",
-        "credited",
-        "transaction",
-        "purchase of",
-        "payment of",
-        "payment received",
-        "paid ",
-        "transfer of",
-        "balance is",
-        "withdrawal",
-        "deposited",
-        "charged ",
-        "payment successful",
-        "receipt for",
-        " spent ",
-        "card ending",
-    ]) {
-        return decision(3, "Account activity", false);
-    }
-    if attack && (link || lure || urgency || request) {
-        return decision(4, "Under attack · elevated risk", false);
-    }
-    if has(&[
-        "% off",
-        "sale ends",
-        "discount",
-        "promo",
-        "coupon",
-        "shop now",
-        "exclusive offer",
-        "unsubscribe",
-        "stop to end",
-        "reply stop",
-        "special offer",
-        "save $",
-        "buy one",
-        "flash sale",
-    ]) {
-        return decision(1, "Offer or subscription", false);
-    }
-    if has(&[
-        "appointment",
-        "reminder",
-        "delivery",
-        "shipped",
-        "tracking",
-        "delivered",
-        "order #",
-        "order is",
-        "alert:",
-        "scheduled",
-        "arriving",
-        "confirmation",
-        "code is",
-        "package",
-        "reservation",
-    ]) {
-        return decision(2, "Service update", false);
-    }
-    decision(0, "No matching rule", false)
+    filters.decide(rules, b)
 }
 fn advice(q: &str) -> &'static str {
     let x = fold(q);
-    if x.contains("area") || x.contains("call") {
-        return "Rules → Area codes lets you allow, flag sales risk or block texts and ring, silence or reject calls separately. Allow retains content filtering. Block puts texts in Junk with the content result shown. Trust a specific number to make an exception. Enable call screening to handle calls.";
+    if x.contains("area") {
+        return "Rules → Area codes starts empty. Enter a three-digit area code. Allow keeps normal filtering, Sales risk flags unmatched texts, and Block routes texts to Junk. Trust a specific sender for an exception. You can pause a rule without removing it.";
+    }
+    if ["lead", "keyword", "reply stop", "opt out", "opt-out"]
+        .iter()
+        .any(|t| x.contains(t))
+    {
+        return "Open Rules → Add keyword. Enter a phrase and choose Junk or Promotion. Switch on Require sales or opt-out wording for broad topics. Rules → Filter settings lets you edit those cues and protect banking and service messages. Reply STOP alone is not enough to mark a text as spam.";
     }
     let has = |terms: &[&str]| terms.iter().any(|t| x.contains(t));
     if has(&["miss", "spam", "junk", "through", "block"]) {
@@ -420,6 +293,7 @@ pub fn run(v: &V) -> Result<V, String> {
         "proposal" => return review::proposal(v),
         "review" => return review::route(v),
         "samples" => return samples::samples(v),
+        "filter_lists" => return Ok(signals::lists()),
         "provider_request" => return review::request(v),
         "provider_answer" => return review::answer(v),
         "classify" | "batch" | "preview" | "areas" => (),
@@ -431,15 +305,19 @@ pub fn run(v: &V) -> Result<V, String> {
         .flatten()
         .map(Rule::parse)
         .collect::<Result<Vec<_>, _>>()?;
-    let attack = v["attack"] == true;
+    let filters = Filters::new(v);
+    rules.retain(|rule| filters.active(&rule.kind));
     if v["op"] == "areas" {
-        return Ok(areas::summarize(rows, &rules, attack));
+        return Ok(areas::summarize(rows, &rules, &filters));
     }
     if v["op"] == "classify" {
-        return Ok(classify(&rules, attack, m));
+        return Ok(classify(&rules, &filters, m));
     }
     if v["op"] == "preview" {
-        rules.push(Rule::parse(&v["rule"])?);
+        let rule = Rule::parse(&v["rule"])?;
+        if filters.active(&rule.kind) {
+            rules.push(rule);
+        }
     }
     if rows.is_empty() {
         return Ok(json!([]));
@@ -451,7 +329,7 @@ pub fn run(v: &V) -> Result<V, String> {
     let work = |chunk: &[V]| {
         chunk
             .iter()
-            .map(|r| classify(&rules, attack, r))
+            .map(|r| classify(&rules, &filters, r))
             .collect::<Vec<_>>()
     };
     if rows.len() <= size {
@@ -507,6 +385,8 @@ pub fn stream() {
     }
 }
 
+#[cfg(test)]
+mod filter_tests;
 #[cfg(test)]
 mod regression;
 #[cfg(test)]

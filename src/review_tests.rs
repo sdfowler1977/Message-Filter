@@ -125,24 +125,16 @@ fn proposals_are_literal_and_cannot_apply_rules() {
 
 #[test]
 fn phone_samples_reflect_actual_rules_and_attack_setting() {
-    let samples = run(&json!({"op":"samples","rules":[["Area","702",4],["Calls","702",2],["Area","813",1],["Calls","813",1]],"attack":true})).unwrap();
-    let expected = [
-        (4, "Reject"),
-        (1, "Silence"),
-        (3, "Silence"),
-        (4, "Ring"),
-        (0, "Ring"),
-        (2, "Ring"),
-    ];
+    let samples = run(&json!({"op":"samples","rules":[["Lead","healthcare",4],["Keyword","tree trimming",4]],"attack":true})).unwrap();
+    let expected = [4, 2, 4, 3, 0, 4];
     assert_eq!(samples.as_array().unwrap().len(), expected.len());
-    for (sample, (category, call)) in samples.as_array().unwrap().iter().zip(expected) {
+    for (sample, category) in samples.as_array().unwrap().iter().zip(expected) {
         assert_eq!(sample["sms"]["category"], category);
-        assert_eq!(sample["call"]["action"], call);
+        assert!(sample.get("call").is_none());
     }
-    assert_eq!(samples[0]["sms"]["contentCategory"], "Notification");
     assert_eq!(
         run(&json!({"op":"samples"})).unwrap()[0]["sms"]["category"],
-        2
+        1
     );
     assert_eq!(
         run(&json!({"op":"classify","message":["x","Pay a fee"],"attack":true})).unwrap()
