@@ -1,5 +1,6 @@
 /out/
 /target/
+/pack/target/
 /tools/
 *.p12
 *.jks

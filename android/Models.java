@@ -20,6 +20,14 @@ import org.json.*;
 final class Models {
   private static GenerativeModelFutures device;
 
+  static String describe(Throwable failure) {
+    Throwable cause = failure;
+    while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+    String message = cause.getMessage();
+    if (message != null && message.length() > 180) message = message.substring(0, 180);
+    return "AICore · " + cause.getClass().getSimpleName() + (message == null ? "" : " · " + message);
+  }
+
   private static synchronized GenerativeModelFutures client(Context c) {
     if (device == null) {
       com.google.mlkit.common.MlKit.initialize(c.getApplicationContext());
@@ -28,7 +36,19 @@ final class Models {
     return device;
   }
 
-  static String status(Context c, boolean download) throws Exception {
+  static String check(Context c, boolean download) throws Exception {
+    String status = status(c, download);
+    if (!status.equals("Device model ready")) return status;
+    try {
+      String name = client(c).getBaseModelName().get(5, TimeUnit.SECONDS);
+      if (name != null && !name.trim().isEmpty()) status += " · " + name;
+    } catch (ExecutionException | TimeoutException ignored) {
+      // Some system model versions do not expose a name.
+    }
+    return status;
+  }
+
+  private static String status(Context c, boolean download) throws Exception {
     GenerativeModelFutures d = client(c);
     int state = d.checkStatus().get(25, TimeUnit.SECONDS);
     if (state == FeatureStatus.AVAILABLE) return "Device model ready";
@@ -107,18 +127,15 @@ final class Models {
     return new String(cipher.doFinal(Base64.decode(v[1], 2)), "UTF-8");
   }
 
-  static String cloud(String id, String prompt) throws Exception {
-    boolean messages = id.equals("Anthropic");
-    String model = get("model" + id);
-    if (model.isEmpty()) throw new IOException("Choose a model ID first");
+  static boolean configured(String id) {
+    return !get("model" + id).isEmpty() && !get("key" + id).isEmpty();
+  }
+
+  static String cloud(String id, String model, boolean responses, String prompt) throws Exception {
+    JSONObject request = (JSONObject) invoke(
+        "provider_request", "provider", id, "model", model, "responses", responses, "prompt", prompt);
     String key = token(id);
-    HttpURLConnection h =
-        (HttpURLConnection)
-            new URL(
-                    messages
-                        ? "https://api.anthropic.com/v1/messages"
-                        : "https://api.openai.com/v1/chat/completions")
-                .openConnection();
+    HttpURLConnection h = (HttpURLConnection) new URL(request.getString("url")).openConnection();
     try {
       h.setConnectTimeout(15000);
       h.setReadTimeout(90000);
@@ -126,18 +143,11 @@ final class Models {
       h.setRequestMethod("POST");
       h.setDoOutput(true);
       h.setRequestProperty("Content-Type", "application/json");
-      if (messages) {
+      if (id.equals("Anthropic")) {
         h.setRequestProperty("anthropic-version", "2023-06-01");
         h.setRequestProperty("x-api-key", key);
       } else h.setRequestProperty("Authorization", "Bearer " + key);
-      JSONObject payload =
-          j(
-              "model",
-              model,
-              "messages",
-              a(j("role", "user", "content", prompt)),
-              messages ? "max_tokens" : "max_completion_tokens",
-              1536);
+      JSONObject payload = request.getJSONObject("body");
       try (OutputStream out = h.getOutputStream()) {
         out.write(payload.toString().getBytes("UTF-8"));
       }
@@ -153,18 +163,9 @@ final class Models {
           result.append(buf, 0, n);
         }
       }
-      JSONObject obj = new JSONObject(result.toString());
-      if (!messages)
-        return obj.getJSONArray("choices")
-            .getJSONObject(0)
-            .getJSONObject("message")
-            .getString("content");
-      JSONArray parts = obj.getJSONArray("content");
-      StringBuilder text = new StringBuilder();
-      for (int i = 0; i < parts.length(); i++)
-        text.append(parts.getJSONObject(i).optString("text", ""));
-      if (text.length() == 0) throw new IOException("No answer");
-      return text.toString();
+      return (String) invoke(
+          "provider_answer", "provider", id, "responses", responses,
+          "response", new JSONObject(result.toString()));
     } finally {
       h.disconnect();
     }

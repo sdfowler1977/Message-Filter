@@ -114,6 +114,25 @@ public class Panel extends Activity {
     return b;
   }
 
+  ImageButton iconButton(String name, String description, Task fn) {
+    ImageButton b = new ImageButton(this);
+    b.setImageResource(getResources().getIdentifier(name, "drawable", getPackageName()));
+    b.setContentDescription(description);
+    b.setTooltipText(description);
+    b.setColorFilter(INK);
+    b.setPadding(dp(12), dp(12), dp(12), dp(12));
+    b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x446ddbf0),
+        null, surface(Color.WHITE, 24)));
+    b.setOnClickListener(v -> safe(fn));
+    return b;
+  }
+
+  void divider(LinearLayout parent) {
+    View line = new View(this);
+    line.setBackgroundColor(EDGE);
+    parent.addView(line, new LinearLayout.LayoutParams(-1, dp(1)));
+  }
+
   void weight(LinearLayout parent, View view) {
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
     lp.setMargins(dp(2), dp(2), dp(2), dp(2));
@@ -238,7 +257,8 @@ public class Panel extends Activity {
     getWindow().setNavigationBarColor(BG);
     getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     root = box(false);
-    root.setBackgroundColor(BG);
+    root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+        new int[] {BG, 0xff0b1e2d, 0xff050f1b}));
     root.setPadding(dp(12), dp(6), dp(12), dp(8));
     if (Build.VERSION.SDK_INT >= 35)
       root.setOnApplyWindowInsetsListener(
@@ -362,23 +382,34 @@ public class Panel extends Activity {
     if (root == null || isDestroyed()) return;
     root.removeAllViews();
     LinearLayout top = box(true);
-    top.addView(button(" Menu ", false, this::menu));
+    top.addView(iconButton("actions", "Menu", this::menu));
     TextView title = label(thread.isEmpty() ? page : thread, 21, INK);
     title.setSingleLine();
     title.setEllipsize(TextUtils.TruncateAt.END);
     title.setTypeface(Typeface.DEFAULT_BOLD);
     weight(top, title);
-    top.addView(button(" Settings ", false, this::settings));
+    top.addView(iconButton("message", "New SMS", () -> compose("", "")));
+    top.addView(iconButton("settings", "Settings", this::settings));
     add(root, top);
+    divider(root);
     body = box(false);
     root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout nav = box(true);
-    for (String key : new String[] {"Inbox", "Junk", "Stats", "Rules"})
-      weight(nav, button(key, page.equals(key), () -> nav(key)));
+    divider(root);
+    for (String key : new String[] {"Inbox", "Junk", "Stats", "Rules"}) {
+      boolean chosen = page.equals(key);
+      TextView tab = button(key, false, () -> nav(key));
+      tab.setTextColor(chosen ? AQUA : INK);
+      tab.setSelected(chosen);
+      tab.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x446ddbf0),
+          chosen ? surface(CARD, 14) : null, surface(Color.WHITE, 14)));
+      weight(nav, tab);
+    }
     add(root, nav);
     LinearLayout bottom = box(true);
     bottom.setBackground(surface(BG, 28));
-    bottom.addView(button(" Test ", false, this::test));
+    bottom.setPadding(dp(5), dp(4), dp(5), dp(4));
+    bottom.addView(button("   Test   ", false, this::test));
     weight(bottom, button("Ask about filtering", true, () -> help(null)));
     add(root, bottom);
     LinearLayout current = body;
@@ -569,6 +600,12 @@ public class Panel extends Activity {
     body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
     if (count == 0) {
       list.setGravity(Gravity.CENTER);
+      ImageView icon = new ImageView(this);
+      icon.setImageResource(getResources().getIdentifier("conversation", "drawable", getPackageName()));
+      icon.setColorFilter(AQUA);
+      icon.setBackground(surface(CARD, 30));
+      icon.setPadding(dp(15), dp(15), dp(15), dp(15));
+      list.addView(icon, new LinearLayout.LayoutParams(dp(60), dp(60)));
       TextView info =
           label(
               !granted("RECEIVE_SMS")
@@ -580,7 +617,7 @@ public class Panel extends Activity {
       list.addView(
           label(
               !granted("RECEIVE_SMS")
-                  ? "Grant access to filter new texts."
+                  ? "Try a sample in Test or enable SMS access."
                   : "Try another filter or import previous texts.",
               14,
               SOFT));
@@ -639,7 +676,7 @@ public class Panel extends Activity {
                   }));
       add(list, card);
     }
-    pager(count, size);
+    if (count > size) pager(count, size);
   }
 
   void filters() {
@@ -759,16 +796,8 @@ public class Panel extends Activity {
       add(l, review);
       LinearLayout actions = box(false);
       add(l, actions);
-      ask(
-          d,
-          m,
-          "Review this message for spam or fraud.",
-          "Device",
-          "",
-          review,
-          actions,
-          new int[] {0},
-          new String[] {""});
+      Review reviewTask = new Review(d, m, review, actions);
+      safe(() -> reviewTask.start("Review this message for spam or fraud.", true));
     }
     JSONArray held = query("SELECT subscription FROM local_sms WHERE message_id=?", "" + id);
     if (held.length() > 0)
@@ -1057,7 +1086,7 @@ public class Panel extends Activity {
       t.setPadding(dp(18), dp(9), dp(18), dp(9));
       add(list, t);
     }
-    pager(rs.length(), size);
+    if (rs.length() > size) pager(rs.length(), size);
   }
 
   void editor(JSONArray r) throws Exception {
@@ -1176,42 +1205,53 @@ public class Panel extends Activity {
         });
   }
 
-  void test() {
+  void test() throws Exception {
     LinearLayout l = sheet();
     EditText sender = field("Sender", ""), message = field("Message to test", "");
+    TextView answer = label("", 16, AQUA);
+    add(l, label("Try your current rules. Samples stay out of your inbox.", 14, SOFT));
+    JSONArray samples = (JSONArray) invoke("samples");
+    LinearLayout row = null;
+    for (int i = 0; i < samples.length(); i++) {
+      if (i % 2 == 0) {
+        row = box(true);
+        add(l, row);
+      }
+      JSONObject sample = samples.getJSONObject(i);
+      weight(row, button(sample.getString("title"), false, () -> {
+        sender.setText(sample.getString("sender"));
+        message.setText(sample.getString("body"));
+        showTest(answer, sample.getJSONObject("call"), sample.getJSONObject("sms"));
+      }));
+    }
+    TextWatcher reset = new TextWatcher() {
+      public void beforeTextChanged(CharSequence t, int start, int count, int after) {}
+      public void onTextChanged(CharSequence t, int start, int before, int count) {}
+      public void afterTextChanged(Editable t) { answer.setText(""); }
+    };
+    sender.addTextChangedListener(reset);
+    message.addTextChangedListener(reset);
     add(l, sender);
     add(l, message);
-    TextView answer = label("", 17, AQUA);
-    add(
-        l,
-        button(
-            "Run filter",
-            true,
-            () -> {
-              JSONObject call =
-                  (JSONObject)
-                      invoke("call", "number", sender.getText().toString(), "rules", rules());
-              String summary =
-                  "Calls · " + call.getString("action") + " (" + call.getString("reason") + ")";
-              if (message.length() == 0) {
-                answer.setText(summary);
-                return;
-              }
-              JSONObject r =
-                  (JSONObject)
-                      invoke(
-                          "classify",
-                          "message",
-                          a(sender.getText().toString(), message.getText().toString()));
-              answer.setText(
-                  summary + "\nTexts · " + r.getString("name") + "\n" + r.getString("reason"));
-            }));
+    add(l, button("Run filter", true, () -> {
+      String number = sender.getText().toString().trim(), body = message.getText().toString();
+      if (number.isEmpty() && body.trim().isEmpty()) throw new Exception("Enter a sender or message");
+      JSONObject call = (JSONObject) invoke("call", "number", number, "rules", rules());
+      JSONObject sms = body.trim().isEmpty() ? null :
+          (JSONObject) invoke("classify", "message", a(number, body));
+      showTest(answer, call, sms);
+    }));
     add(l, answer);
-    item(
-        l,
-        "Ask about this sample",
-        () -> help(a(sender.getText().toString(), message.getText().toString())));
+    item(l, "Ask about this sample", () -> {
+      if (message.getText().toString().trim().isEmpty()) throw new Exception("Enter a sample message");
+      help(a(sender.getText().toString(), message.getText().toString()));
+    });
     popup("Filter test", l);
+  }
+
+  void showTest(TextView answer, JSONObject call, JSONObject sms) throws Exception {
+    answer.setText("Calls · " + call.getString("action") + " (" + call.getString("reason") + ")"
+        + (sms == null ? "" : "\nTexts · " + sms.getString("name") + "\n" + sms.getString("reason")));
   }
 
   void stats() throws Exception {
@@ -1287,6 +1327,7 @@ public class Panel extends Activity {
                 + " area codes below.",
             15,
             SOFT));
+    add(l, button("Try sample messages", true, this::test));
     item(
         l,
         granted("RECEIVE_SMS") ? "Incoming SMS enabled" : "Enable incoming SMS",
@@ -1528,7 +1569,8 @@ public class Panel extends Activity {
 
   void modelsPanel() {
     LinearLayout l = sheet();
-    popup("Models", l);
+    Dialog panel = popup("Models", l);
+    l.addView(label("On this phone  ·  AICore", 16, AQUA));
     TextView state =
         label(
             get("device").isEmpty() ? "The system selects the available model." : get("device"),
@@ -1544,25 +1586,43 @@ public class Panel extends Activity {
             Core.models.execute(
                 () -> {
                   try {
-                    String result = Models.status(this, download);
+                    String result = Models.check(this, download);
                     p.edit().putString("device", result).apply();
                     runOnUiThread(() -> state.setText(result));
                   } catch (Throwable e) {
-                    runOnUiThread(
-                        () ->
-                            state.setText("Device unavailable · " + e.getClass().getSimpleName()));
+                    String failure = Models.describe(e);
+                    p.edit().putString("device", failure).apply();
+                    runOnUiThread(() -> state.setText(failure));
                   }
                 });
           });
     toggle(l, "auto", "Device review on message open", false);
-    l.addView(
-        label(
-            "Provider keys are encrypted with the device keystore. Only a requested cloud review"
-                + " sends a question, selected text and any visible prior answer.",
-            14,
-            SOFT));
-    for (String id : new String[] {"OpenAI", "Anthropic"})
-      item(l, id + "    " + get("model" + id), () -> provider(id));
+    l.addView(label("How to answer questions", 16, AQUA));
+    String[] labels = {"Device first", "Second opinion", "Local only"};
+    String[] modes = {"first", "together", "local"};
+    String[] details = {
+      "Try AICore first. If unavailable, offer your selected model or give offline guidance.",
+      "Ask AICore, then preview a second review with the local answer included.",
+      "Use AICore and the offline guide. No provider requests."
+    };
+    int mode = Math.max(0, Arrays.asList(modes).indexOf(get("mode")));
+    item(l, labels[mode] + "   ▾", () -> choose("Review mode", labels, index -> {
+      p.edit().putString("mode", modes[index]).apply();
+      panel.dismiss();
+      modelsPanel();
+    }));
+    l.addView(label(details[mode], 14, SOFT));
+    l.addView(label("Optional providers", 16, AQUA));
+    l.addView(label("Keys use Android Keystore. You review each request before sending. "
+        + "Incoming messages and automatic reviews stay on this phone.", 14, SOFT));
+    for (String id : new String[] {"OpenAI", "Anthropic"}) {
+      boolean active = Models.configured(id);
+      item(l, id + "  ·  " + (active ? get("model" + id) : "Set up")
+          + (active && id.equals(get("preferred")) ? "  ✓" : ""), () -> {
+            panel.dismiss();
+            provider(id);
+          });
+    }
   }
 
   void provider(String id) {
@@ -1570,32 +1630,40 @@ public class Panel extends Activity {
     Dialog d = popup(id, l);
     EditText model = field("Exact model ID", get("model" + id)),
         key = field(get("key" + id).isEmpty() ? "API key" : "Stored key · leave blank to keep", "");
-    key.setInputType(129);
+    key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    key.setSingleLine(true);
+    model.setSingleLine(true);
     add(l, model);
     add(l, key);
-    item(
-        l,
-        "Save",
-        () -> {
-          String m = model.getText().toString().trim();
-          if (m.isEmpty()) throw new Exception("Enter the model ID");
-          String k = key.getText().toString().trim();
-          if (!k.isEmpty()) Models.save(id, k);
-          p.edit().putString("model" + id, m).apply();
-          d.dismiss();
-          toast("Model saved");
-        });
-    item(
-        l,
-        "Forget key",
-        () ->
-            confirm(
-                "Forget credential",
-                "Remove the saved " + id + " key?",
-                () -> {
-                  p.edit().remove("key" + id).apply();
-                  d.dismiss();
-                }));
+    Switch api = new Switch(this);
+    if (id.equals("OpenAI")) {
+      api.setText("Use Responses API");
+      api.setTextColor(INK);
+      api.setMinHeight(dp(48));
+      api.setChecked(p.getBoolean("responses", get("modelOpenAI").isEmpty()));
+      add(l, api);
+      l.addView(label("Turn off for Chat Completions models.", 14, SOFT));
+    }
+    item(l, "Save as preferred model", () -> {
+      String m = model.getText().toString().trim();
+      if (m.isEmpty()) throw new Exception("Enter the model ID");
+      String k = key.getText().toString().trim();
+      if (k.isEmpty() && get("key" + id).isEmpty()) throw new Exception("Enter an API key");
+      if (!k.isEmpty()) Models.save(id, k);
+      SharedPreferences.Editor edit = p.edit().putString("model" + id, m).putString("preferred", id);
+      if (id.equals("OpenAI")) edit.putBoolean("responses", api.isChecked());
+      edit.apply();
+      d.dismiss();
+      modelsPanel();
+    });
+    if (!get("key" + id).isEmpty())
+      item(l, "Forget provider", () -> confirm("Forget provider", "Remove the saved " + id + " model and key?", () -> {
+        String other = id.equals("OpenAI") ? "Anthropic" : "OpenAI";
+        p.edit().remove("key" + id).remove("model" + id)
+            .putString("preferred", Models.configured(other) ? other : "").apply();
+        d.dismiss();
+        modelsPanel();
+      }));
   }
 
   void help(JSONArray m) {
@@ -1609,56 +1677,47 @@ public class Panel extends Activity {
             m == null ? "" : "Is this spam? Explain and suggest a narrow rule.");
     add(l, question);
     TextView reply = label("", 16, INK);
+    reply.setBackground(surface(CARD, 16));
+    reply.setPadding(dp(14), dp(12), dp(14), dp(12));
+    reply.setVisibility(View.GONE);
+    reply.addTextChangedListener(new TextWatcher() {
+      public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      public void onTextChanged(CharSequence s, int start, int before, int count) {}
+      public void afterTextChanged(Editable s) { reply.setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE); }
+    });
     reply.setTextIsSelectable(true);
     LinearLayout actions = box(false);
-    String[] prior = {""};
-    int[] serial = {0};
+    Review review = new Review(d, m, reply, actions);
     LinearLayout options = box(true);
-    weight(
-        options,
-        button(
-            "Guide",
-            false,
-            () -> {
-              serial[0]++;
-              actions.removeAllViews();
-              reply.setText((String) invoke("help", "question", question.getText().toString()));
-              prior[0] = "";
-            }));
-    weight(
-        options,
-        button(
-            "Device",
-            true,
-            () ->
-                ask(
-                    d,
-                    m,
-                    question.getText().toString(),
-                    "Device",
-                    "",
-                    reply,
-                    actions,
-                    serial,
-                    prior)));
+    weight(options, button("Guide", false, () -> review.guide(question.getText().toString())));
+    weight(options, button("Ask", true, () -> review.start(question.getText().toString(), false)));
+    TextView route = label("", 14, SOFT);
+    add(l, route);
     add(l, options);
-    for (String id : new String[] {"OpenAI", "Anthropic"})
-      item(
-          l,
-          "Review with " + id,
-          () -> {
-            if (get("model" + id).isEmpty() || get("key" + id).isEmpty()) {
-              provider(id);
-              return;
-            }
-            String q = question.getText().toString(), prev = prior[0];
-            confirm(
-                "Send to " + id + "?",
-                get("model" + id) + "\n\n" + q + "\n" + bodyText + "\n" + prev,
-                () -> ask(d, m, q, id, prev, reply, actions, serial, prior));
-          });
     add(l, reply);
     add(l, actions);
+    LinearLayout providers = box(false);
+    add(l, providers);
+    Runnable refreshModels = () -> {
+      providers.removeAllViews();
+      boolean local = get("mode").equals("local");
+      route.setText(local ? "Local only · AICore or offline guide"
+          : get("mode").equals("together") ? "AICore first · preview a second opinion"
+          : "AICore first · provider fallback with preview");
+      if (!local) for (String id : new String[] {"OpenAI", "Anthropic"}) {
+        if (Models.configured(id))
+          item(providers, "Preview with " + id, () -> review.preview(id, question.getText().toString(), review.prior));
+      }
+    };
+    refreshModels.run();
+    d.getWindow().getDecorView().getViewTreeObserver().addOnWindowFocusChangeListener(
+        focused -> { if (focused && d.isShowing()) refreshModels.run(); });
+    item(l, "Models & privacy", this::modelsPanel);
+    question.addTextChangedListener(new TextWatcher() {
+      public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+      public void onTextChanged(CharSequence s, int start, int before, int count) {}
+      public void afterTextChanged(Editable s) { review.reset(); }
+    });
     if (m == null) {
       reply.setText(
           "Setup now\n"
@@ -1695,65 +1754,159 @@ public class Panel extends Activity {
         () -> text("Ideas", get("ideas").isEmpty() ? "No saved ideas" : get("ideas")));
   }
 
-  void ask(
-      Dialog d,
-      JSONArray m,
-      String q,
-      String id,
-      String prev,
-      TextView reply,
-      LinearLayout actions,
-      int[] serial,
-      String[] prior) {
-    int seq = ++serial[0];
-    actions.removeAllViews();
-    reply.setText(id + " · reviewing…");
-    Core.models.execute(
-        () -> {
+  final class Review {
+    final Dialog dialog;
+    final JSONArray message;
+    final TextView result;
+    final LinearLayout buttons;
+    int seq;
+    String prior = "";
+
+    Review(Dialog d, JSONArray m, TextView text, LinearLayout actions) {
+      dialog = d;
+      message = m;
+      result = text;
+      buttons = actions;
+    }
+
+    void reset() {
+      seq++;
+      prior = "";
+      buttons.removeAllViews();
+      result.setText("");
+    }
+
+    boolean current(int task) {
+      return seq == task && dialog.isShowing() && !isDestroyed();
+    }
+
+    JSONObject route(String event, String q, boolean automatic) throws Exception {
+      return (JSONObject) invoke("review", "mode", get("mode"), "event", event,
+          "automatic", automatic, "question", q, "answer", prior, "preferred", get("preferred"),
+          "configured", j("OpenAI", Models.configured("OpenAI"), "Anthropic", Models.configured("Anthropic")));
+    }
+
+    String prompt(String q, String previous) throws Exception {
+      return (String) invoke("prompt", "question", q,
+          "body", message == null ? "" : message.getString(1), "prior", previous);
+    }
+
+    void guide(String q) throws Exception {
+      reset();
+      result.setText((String) invoke("help", "question", q));
+      offlineMessage();
+    }
+
+    void offlineMessage() throws Exception {
+      if (message == null) return;
+      JSONObject verdict = (JSONObject) invoke("classify", "message", message);
+      result.append("\n\nOn this phone · " + verdict.getString("name") + "\n" + verdict.getString("reason"));
+      item(buttons, "Suggest a local rule", () -> suggestFromHistory());
+    }
+
+    void suggestFromHistory() throws Exception {
+      JSONArray proposal = (JSONArray) invoke("suggest", "message", message,
+          "rows", query("SELECT sender,body,category FROM messages ORDER BY stamp DESC LIMIT 500"));
+      editor(proposal);
+    }
+
+    void start(String question, boolean automatic) throws Exception {
+      String q = question.trim();
+      if (q.isEmpty()) throw new Exception("Enter a question");
+      reset();
+      if (!route("start", q, automatic).getString("step").equals("device")) return;
+      int task = seq;
+      String input = prompt(q, "");
+      result.setText("AICore · checking on this phone…");
+      Core.models.execute(() -> {
+        try {
+          String answer = Models.local(Panel.this, input);
+          runOnUiThread(() -> {
+            if (!current(task)) return;
+            showAnswer("AICore", answer);
+            safe(() -> next("success", q, automatic));
+          });
+        } catch (Throwable failure) {
+          runOnUiThread(() -> {
+            if (!current(task)) return;
+            result.setText("AICore unavailable · " + failure.getClass().getSimpleName());
+            safe(() -> next("unavailable", q, automatic));
+          });
+        }
+      });
+    }
+
+    void next(String event, String q, boolean automatic) throws Exception {
+      JSONObject action = route(event, q, automatic);
+      if (event.equals("unavailable")) {
+        if (!automatic) result.append("\n\nOffline guide\n" + (action.has("text")
+            ? action.getString("text") : invoke("help", "question", q)));
+        offlineMessage();
+      }
+      if (action.getString("step").equals("preview")) {
+        String id = action.getString("provider");
+        if (active) preview(id, q, action.getString("prior"));
+        else item(buttons, "Preview with " + id, () -> preview(id, q, action.getString("prior")));
+      }
+    }
+
+    void preview(String id, String q, String previous) throws Exception {
+      if (get("mode").equals("local")) throw new Exception("Local only is selected in Models");
+      if (q.trim().isEmpty()) throw new Exception("Enter a question");
+      if (!Models.configured(id)) { provider(id); return; }
+      final String model = get("model" + id);
+      final boolean responses = on("responses");
+      final String input = prompt(q, previous);
+      final int task = seq;
+      LinearLayout l = sheet();
+      Dialog preview = popup("Review before sending", l);
+      add(l, label(id + "  ·  " + model, 16, AQUA));
+      add(l, label(input, 14, INK));
+      add(l, button("Send to " + id, true, () -> {
+        if (!current(task) || get("mode").equals("local") || !model.equals(get("model" + id))) {
+          preview.dismiss();
+          throw new Exception("Review changed. Preview it again.");
+        }
+        preview.dismiss();
+        int remote = ++seq;
+        String before = result.getText().toString();
+        result.setText(id + " · reviewing…");
+        Core.models.execute(() -> {
           try {
-            String prompt =
-                (String)
-                    invoke(
-                        "prompt",
-                        "question",
-                        q,
-                        "body",
-                        m == null ? "" : m.getString(1),
-                        "prior",
-                        prev);
-            String answer =
-                id.equals("Device") ? Models.local(this, prompt) : Models.cloud(id, prompt);
-            runOnUiThread(
-                () -> {
-                  if (!d.isShowing() || seq != serial[0]) return;
-                  prior[0] = answer;
-                  reply.setText(id + "\n" + answer);
-                  if (m != null)
-                    try {
-                      JSONArray proposal =
-                          (JSONArray) invoke("proposal", "message", m, "answer", answer);
-                      item(
-                          actions,
-                          "Review " + cats[proposal.getInt(2)] + " rule",
-                          () -> editor(proposal));
-                    } catch (Exception ignored) {
-                      item(actions, "Create a rule manually", () -> editor(a("Phrase", "", 4)));
-                    }
-                });
-          } catch (Throwable e) {
-            runOnUiThread(
-                () -> {
-                  if (seq == serial[0])
-                    reply.setText(
-                        id
-                            + " unavailable · "
-                            + e.getClass().getSimpleName()
-                            + "\n"
-                            + (e instanceof java.io.IOException
-                                ? e.getMessage()
-                                : "Use Guide for offline help."));
-                });
+            String answer = Models.cloud(id, model, responses, input);
+            runOnUiThread(() -> {
+              if (!current(remote)) return;
+              showAnswer(id + " · " + model, answer);
+              if (!previous.isEmpty()) result.append("\n\nPrevious answer\n" + previous);
+            });
+          } catch (Exception error) {
+            runOnUiThread(() -> {
+              if (current(remote)) result.setText(before + "\n\n" + id + " unavailable · "
+                  + (error instanceof java.io.IOException ? error.getMessage() : error.getClass().getSimpleName()));
+            });
           }
         });
+      }));
+      item(l, "Keep on this phone", preview::dismiss);
+    }
+
+    void showAnswer(String name, String answer) {
+      prior = answer;
+      result.setText(name + "\n" + answer);
+      buttons.removeAllViews();
+      if (message == null) return;
+      try {
+        JSONObject local = (JSONObject) invoke("classify", "message", message);
+        String verdict = local.optString("contentCategory", local.getString("name"));
+        result.append("\n\nLocal filter · " + local.getString("name") + "\n" + local.getString("reason"));
+        JSONArray rule = (JSONArray) invoke("proposal", "message", message, "answer", answer,
+            "verdict", verdict);
+        item(buttons, "Review " + cats[rule.getInt(2)] + " rule", () -> editor(rule));
+      } catch (Exception e) {
+        result.append("\n" + (e instanceof IllegalArgumentException ? e.getMessage() : "Review the rule manually."));
+        item(buttons, "Suggest a local rule", () -> suggestFromHistory());
+        item(buttons, "Create a rule manually", () -> editor(a("Phrase", "", 4)));
+      }
+    }
   }
 }

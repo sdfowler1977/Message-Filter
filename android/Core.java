@@ -88,7 +88,8 @@ class Core {
 
   static Object invoke(String op, Object... fields) throws Exception {
     JSONObject req = j(fields).put("op", op);
-    if (op.equals("areas") || op.equals("classify") || op.equals("batch") || op.equals("preview"))
+    if (op.equals("areas") || op.equals("classify") || op.equals("batch")
+        || op.equals("preview") || op.equals("samples"))
       req.put("rules", rules()).put("attack", on("attack"));
     JSONObject r = new JSONObject(call(req.toString()));
     if (r.has("error")) throw new IllegalArgumentException(r.getString("error"));

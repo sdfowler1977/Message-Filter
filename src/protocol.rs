@@ -84,10 +84,7 @@ impl Peer {
         }
     }
     pub fn handle(&mut self, v: &V) -> Option<V> {
-        let id = &v["id"];
-        if v.get("id").is_none() {
-            return None;
-        }
+        let id = v.get("id")?;
         let mut response = json!({"id":id,"jsonrpc":"2.0"});
         match self.result(s(&v["method"]), &v["params"]) {
             Ok(result) => response["result"] = result,
