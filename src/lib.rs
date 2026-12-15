@@ -471,3 +471,6 @@ pub fn stream() {
         println!("{}", process(&l))
     }
 }
+
+#[cfg(test)]
+mod regression;
