@@ -1,0 +1,6 @@
+/out/
+/target/
+/tools/
+*.p12
+*.jks
+*.idsig

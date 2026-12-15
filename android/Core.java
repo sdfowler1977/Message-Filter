@@ -1,0 +1,104 @@
+package local.filter;
+import android.app.*;
+import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
+import android.provider.Telephony;
+import org.json.*;
+import java.util.*;
+import java.util.concurrent.*;
+class Core {
+ static{System.loadLibrary("filter");}
+ static native String call(String json);
+ static final String[] cats={"General","Promotion","Notification","Transaction","Junk"};
+ static final ExecutorService io=Executors.newSingleThreadExecutor();
+ static final ExecutorService models=Executors.newFixedThreadPool(2);
+ static SQLiteDatabase db;
+ static SharedPreferences p;
+ static synchronized void init(Context c){
+ if(db!=null)return;
+ p=c.getSharedPreferences("preferences",0);
+ db=c.openOrCreateDatabase("inbox",0,null);
+ db.enableWriteAheadLogging();
+ db.execSQL("CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,sender TEXT,body TEXT,category INTEGER,stamp INTEGER,source TEXT,reason TEXT,seen INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,UNIQUE(sender,body,stamp,source))");
+ db.execSQL("CREATE INDEX IF NOT EXISTS dates ON messages(stamp DESC)");
+ db.execSQL("CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,kind TEXT,value TEXT,category INTEGER,UNIQUE(kind,value))");
+ if(!p.getBoolean("areaDefaults",false)){
+ db.execSQL("INSERT OR IGNORE INTO rules(kind,value,category) VALUES ('Area','702',4),('Calls','702',2),('Area','813',1),('Calls','813',1)");
+ p.edit().putBoolean("areaDefaults",true).apply();
+ }
+ }
+ static String get(String key){return p.getString(key,"");}
+ static boolean on(String key){return p.getBoolean(key,false);}
+ static JSONArray a(Object... o){return new JSONArray(Arrays.asList(o));}
+ static JSONObject j(Object... o){try{JSONObject v=new JSONObject();for(int i=0;i<o.length;i+=2)v.put((String)o[i],o[i+1]);return v;}catch(Exception e){throw new IllegalArgumentException(e);}}
+ static JSONArray query(String sql,String... args){
+ JSONArray out=new JSONArray();
+ try(Cursor c=db.rawQuery(sql,args)){while(c.moveToNext()){JSONArray row=new JSONArray();for(int i=0;i<c.getColumnCount();i++)if(c.getType(i)==Cursor.FIELD_TYPE_INTEGER)row.put(c.getLong(i));else row.put(c.getString(i));out.put(row);}}return out;
+ }
+ static JSONArray rules(){return query("SELECT kind,value,category FROM rules ORDER BY id");}
+ static Object invoke(String op,Object... fields)throws Exception{
+ JSONObject req=j(fields).put("op",op);
+ if(op.equals("classify")||op.equals("batch")||op.equals("preview"))req.put("rules",rules()).put("attack",on("attack"));
+ JSONObject r=new JSONObject(call(req.toString()));
+ if(r.has("error"))throw new IllegalArgumentException(r.getString("error"));return r.get("result");
+ }
+ static void rule(JSONArray r)throws Exception{
+ invoke("validate","rule",r);
+ db.execSQL("INSERT OR REPLACE INTO rules(kind,value,category) VALUES(?,?,?)",new Object[]{r.getString(0),r.getString(1),r.getInt(2)});
+ }
+ static final String cols="sender,body,category,stamp,source,reason,seen,archived,id";
+ static JSONArray row(long id)throws Exception{return query("SELECT "+cols+" FROM messages WHERE id=?",String.valueOf(id)).getJSONArray(0);}
+ static long insert(String sender,String body,long stamp,String src,JSONObject decision,int seen,int arc)throws Exception{
+ ContentValues v=new ContentValues();v.put("sender",sender);v.put("body",body);v.put("stamp",stamp);v.put("source",src);v.put("category",decision.getInt("category"));v.put("reason",decision.getString("reason"));v.put("seen",seen);v.put("archived",arc);
+ return db.insertWithOnConflict("messages",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+ }
+ static void receive(Context c,String sender,String body,long stamp,String src,boolean notify)throws Exception{
+ if(body==null||body.isEmpty())return;
+ if(sender==null)sender="Unknown";
+ JSONObject d=(JSONObject)invoke("classify","message",a(sender,body,src.equals("SMS")?"sms":"chat"));
+ int cat=d.getInt("category");
+ long id=insert(sender,body,stamp,src,d,0,cat==4&&on("archive")?1:0);
+ if(id<0)return;
+ refresh(c);
+ if(!notify||!p.getBoolean("alert"+cat,cat!=4&&cat!=1))return;
+ NotificationManager nm=c.getSystemService(NotificationManager.class);
+ String channel="messages"+cat;
+ nm.createNotificationChannel(new NotificationChannel(channel,cats[cat],cat==4?2:3));
+ int flags=PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE;
+ PendingIntent open=PendingIntent.getActivity(c,(int)id,new Intent(c,Notice.class).putExtra("row",id),flags);
+ Notification.Builder b=new Notification.Builder(c,channel).setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle(cats[cat]+" · "+sender).setContentText(body).setContentIntent(open).setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true);
+ for(String name:new String[]{"Read","Trust"})b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,name,PendingIntent.getBroadcast(c,(int)id,new Intent(c,Action.class).setAction(name).putExtra("row",id),flags)).build());
+ nm.notify((int)id,b.build());
+ }
+ static void refresh(Context c){c.sendBroadcast(new Intent("local.filter.UPDATE").setPackage(c.getPackageName()));}
+ static void error(Context c,Throwable e){p.edit().putString("last",new Date()+" · "+e.getClass().getSimpleName()+" "+e.getMessage()).apply();refresh(c);}
+ static int bulk(boolean apply,JSONArray rule)throws Exception{return bulk(apply,rule,null);}
+ static int bulk(boolean apply,JSONArray rule,StringBuilder samples)throws Exception{
+ int changed=0;long last=0;
+ db.beginTransaction();
+ try{if(apply&&rule!=null)rule(rule);
+ while(true){
+ JSONArray rows=query("SELECT "+cols+" FROM messages WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",""+last);
+ if(rows.length()==0)break;
+ JSONArray results=(JSONArray)invoke(!apply&&rule!=null?"preview":"batch","rows",rows,"rule",rule);
+ for(int i=0;i<rows.length();i++){JSONArray m=rows.getJSONArray(i);last=m.getLong(8);JSONObject d=results.getJSONObject(i);int cat=d.getInt("category");
+ if(m.getInt(2)!=cat){changed++;if(samples!=null&&changed<=8){String body=m.getString(1);samples.append("\n\n").append(m.getString(0)).append("  ·  ").append(cats[m.getInt(2)]).append(" → ").append(cats[cat]).append("\n").append(body.substring(0,Math.min(95,body.length())));}}
+ if(apply)db.execSQL("UPDATE messages SET category=?,reason=? WHERE id=?",new Object[]{cat,d.getString("reason"),last});
+ }}
+ db.setTransactionSuccessful();return changed;}finally{db.endTransaction();}
+ }
+ static int history(Context c)throws Exception{
+ int count=0;
+ try(Cursor cursor=c.getContentResolver().query(Telephony.Sms.Inbox.CONTENT_URI,new String[]{"address","body","date","read"},null,null,"date DESC")){
+ if(cursor==null)throw new Exception("SMS inbox unavailable");
+ while(!cursor.isAfterLast()){
+ JSONArray batch=new JSONArray();
+ while(batch.length()<256&&cursor.moveToNext())batch.put(a(cursor.isNull(0)?"Unknown":cursor.getString(0),cursor.isNull(1)?"":cursor.getString(1),cursor.getLong(2),cursor.getInt(3)));
+ if(batch.length()==0)break;
+ JSONArray results=(JSONArray)invoke("batch","rows",batch);
+ db.beginTransaction();try{for(int i=0;i<batch.length();i++){JSONArray m=batch.getJSONArray(i);if(insert(m.getString(0),m.getString(1),m.getLong(2),"SMS",results.getJSONObject(i),m.getInt(3),0)>0)count++;}
+ db.setTransactionSuccessful();}finally{db.endTransaction();}
+ }}return count;
+ }
+}
