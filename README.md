@@ -1,8 +1,10 @@
 # Spam Denied
 
-[Install Spam Denied 1.6.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.7.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
 
-Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
+Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. Rust runs the screen controllers, inbox, rule editors, classification, model routing and data formats. Android adapters render native controls and provide phone services. See [Rust and the Android boundary](review/rust-1.7.md). This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
+
+**Upgrading the test app.** Install `distribution/Spam-Denied.apk` over the existing Spam Denied test package. The older `Message-Filter.apk` uses a different package ID and is retained for previous installations.
 
 **Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run rules** or **Check with local AI**. No area codes or personal keywords are preselected.
 
@@ -97,6 +99,10 @@ Use Linux x86-64 with Java 21, Rust 1.90, the Android NDK r27c, Bash, zip, unzip
     bash build.sh
 
 The first build fetches the pinned SDK components and libraries. Output is `out/Spam-Denied.apk`. SDK bindings for the optional on-device prompt feature are packaged in the APK. No browser or scripting runtime is required. The shell files are build tools only.
+
+The headless UI controller accepts a screen action, state, preferences, form values and optional platform replies. It returns native control descriptions and recorded platform requests. For example, this input opens Settings without touching a phone.
+
+    {"op":"ui_preview","action":["settings"],"state":{},"prefs":{"filters":{}},"fields":{},"replies":[]}
 
 The Rust command-line program accepts one JSON request per line through `cargo run --locked`. It has no implicit access to the phone. Rules have the form [kind, value, category]. Categories 0–4 are General, Promotion, Notification, Transaction and Junk. Keyword matches whole words. Lead additionally requires sales or opt-out wording.
 

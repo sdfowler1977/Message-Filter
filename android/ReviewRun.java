@@ -16,8 +16,9 @@ final class ReviewRun {
   String local, peer;
   int code;
   long delay;
-  String issue="", serverIssue="";
-  ReviewRun(String route, String previousDevice, String previousPeer, String authorization) {
+  boolean cooldownActive, serverFailed, unclear;
+  int http;
+  ReviewRun(String route, String previousDevice, String previousPeer, String authorization) throws Exception {
     device=Smart.allowed("deviceIntent");
     connection=Models.connection();
     mode=route;
@@ -34,10 +35,10 @@ final class ReviewRun {
         "failed",failed,"device",device);
   }
 
-  private boolean authorized() {
-    return binding==null || (!binding.isEmpty() && binding.equals(get("routeId"))
-        && !mode.isEmpty() && mode.equals(Models.autoRoute()) && Smart.allowed("smart")
-        && (Smart.visible || Smart.allowed("backgroundAI")));
+  private boolean authorized() throws Exception {
+    return (Boolean)invoke("automatic_permission","synthetic",binding==null,
+        "binding",binding,"current",get("routeId"),"mode",mode,"selected",Models.autoRoute(),
+        "smart",Smart.allowed("smart"),"visible",Smart.visible,"background",Smart.allowed("backgroundAI"));
   }
 
   private String server(String body,Boolean prior) throws Exception {
@@ -63,8 +64,6 @@ final class ReviewRun {
       }
       if (t instanceof IllegalStateException) code=-3;
     }
-    issue="AICore "+(code>=0 ? "error "+code : "unavailable");
-    if (code==30) issue="AICore blocked in background (30)";
     if (code==27 || code==28)
       p.edit().putLong("aiQuotaUntil",System.currentTimeMillis()+(delay>0?delay:3600000)).apply();
   }
@@ -77,13 +76,13 @@ final class ReviewRun {
     if (first.getBoolean("device")) {
       long cooldown=p.getLong("aiQuotaUntil",0)-System.currentTimeMillis();
       if (cooldown>0) {
-        code=27; delay=cooldown; issue="AICore quota cooldown";
+        code=27; delay=cooldown; cooldownActive=true;
       } else {
         try {local=Smart.predict(c,body,prior);}
         catch (Exception e) {deviceFailure(e);}
       }
     }
-    if (remote==null && plan(!issue.isEmpty()).getBoolean("peer"))
+    if (remote==null && plan(code!=0).getBoolean("peer"))
       remote=peerLane.submit(() -> server(body,prior));
     if (remote!=null) {
       try {peer=remote.get(65,TimeUnit.SECONDS);}
@@ -92,10 +91,9 @@ final class ReviewRun {
         Throwable cause=e.getCause()==null?e:e.getCause();
         String detail=cause.getMessage();
         if (detail!=null && detail.matches("(Server|OpenAI|Anthropic) HTTP [0-9]{3} .*"))
-          serverIssue=detail.split(" · ")[0];
-        else if (cause instanceof IllegalArgumentException) serverIssue="Server answer unclear";
-        else serverIssue="Server unavailable ("+cause.getClass().getSimpleName()+")";
-        if (code==0 || code==30) code=-2;
+          http=Integer.parseInt(detail.split(" ")[2]);
+        serverFailed=true;
+        unclear=cause instanceof IllegalArgumentException;
       }
     }
   }
@@ -104,19 +102,9 @@ final class ReviewRun {
     return (JSONObject)invoke("screen","message",row,"replied",prior,"intent",local,"peer",peer);
   }
 
-  boolean pending() {
-    if (!serverIssue.isEmpty()) return true;
-    return !issue.isEmpty() && (peer.isEmpty() || peer.equals("UNSURE") || mode.equals("both"));
-  }
-
-  JSONObject retry(int attempt) throws Exception {
-    return (JSONObject)invoke("automatic_retry","code",code,"attempt",attempt,"delay",delay);
-  }
-
-  String summary() {
-    String result=!issue.isEmpty()?issue:local.isEmpty()?"AICore off":"AICore "+local;
-    if (!peer.isEmpty()) result+=" · Server "+peer;
-    if (!serverIssue.isEmpty()) result+=" · "+serverIssue;
-    return result;
+  JSONObject outcome(int attempt,String phase) throws Exception {
+    return (JSONObject)invoke("automatic_outcome","mode",mode,"phase",phase,"attempt",attempt,
+        "intent",local,"peer",peer,"code",code,"delay",delay,"cooldown",cooldownActive,
+        "serverFailed",serverFailed,"unclear",unclear,"http",http);
   }
 }

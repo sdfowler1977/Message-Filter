@@ -1,0 +1,219 @@
+package local.filter;
+
+import static local.filter.Core.*;
+
+import android.app.*;
+import android.app.role.RoleManager;
+import android.content.*;
+import android.content.pm.*;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.*;
+import java.util.*;
+import org.json.*;
+
+// Android platform operations called by the native controller. No network input
+// or exported intent is accepted as a controller action.
+final class Platform {
+  static JSONObject snapshot(Panel c) throws Exception {
+    Calendar date=Calendar.getInstance();
+    date.set(Calendar.HOUR_OF_DAY,0);date.set(Calendar.MINUTE,0);date.set(Calendar.SECOND,0);
+    date.set(Calendar.MILLISECOND,0);
+    JSONObject configured=j(),stored=j();
+    JSONObject out=j("filters",filters(),"configured",configured,"stored",stored,
+        "receive",c.granted("RECEIVE_SMS"),"read",c.granted("READ_SMS"),"send",c.granted("SEND_SMS"),
+        "listening",c.listening(),"alerts",c.getSystemService(NotificationManager.class).areNotificationsEnabled(),
+        "primary",Delivery.primary(c),"mms",MmsText.enabled(c),"connection",Models.connection(),
+        "route",Models.autoRoute(),"abi",Build.SUPPORTED_ABIS[0],"cpu",Runtime.getRuntime().availableProcessors(),
+        "midnight",date.getTimeInMillis(),"height",c.getResources().getConfiguration().screenHeightDp);
+    for(String id:Models.PROVIDERS){
+      configured.put(id,Models.configured(id));stored.put(id,!get("key"+id).isEmpty());
+      out.put("model"+id,get("model"+id));
+    }
+    for(String key:new String[]{"mode","source","device","last","serverUrl","preferred"})out.put(key,get(key));
+    for(Map.Entry<String,?> e:p.getAll().entrySet())if(e.getValue() instanceof Boolean)out.put(e.getKey(),e.getValue());
+    out.put("misses",p.getInt("misses",0));
+    return out;
+  }
+
+  static void save(JSONObject patch) throws Exception {
+    SharedPreferences.Editor edit=p.edit();
+    for(Iterator<String> keys=patch.keys();keys.hasNext();){
+      String k=keys.next();
+      Object value=patch.get(k);
+      if(k.equals("filters"))edit.putString("filterOptions",value.toString());
+      else if(value instanceof Boolean)edit.putBoolean(k,(Boolean)value);
+      else if(value instanceof Number)edit.putInt(k,((Number)value).intValue());
+      else edit.putString(k,value.toString());
+    }
+    edit.apply();
+  }
+
+  static void clearRoute(){
+    p.edit().remove("autoRoute").remove("autoConnection").remove("routeId").apply();
+  }
+
+  static void connection(JSONArray r)throws Exception{
+    synchronized(Models.connections){
+      String id=r.getString(1);
+      SharedPreferences.Editor edit=p.edit();
+      if(r.length()==2){
+        edit.remove("key"+id).remove("model"+id);
+        if(id.equals("Server"))edit.remove("serverUrl");
+        if(id.equals(get("preferred")))edit.remove("preferred");
+      }else{
+        if(!r.getString(3).isEmpty())Models.save(id,r.getString(3));
+        edit.putString("model"+id,r.getString(2)).putString("preferred",id);
+        if(id.equals("Server"))edit.putString("serverUrl",r.getString(4));
+        if(id.equals("OpenAI"))edit.putBoolean("responses",r.getBoolean(5));
+      }
+      edit.apply();
+      if(!Models.connection().equals(get("autoConnection")))clearRoute();
+    }
+  }
+
+  static Object call(Panel c,JSONArray r)throws Exception{
+    String cmd=r.getString(0);
+    switch(cmd){
+      case "query": case "exec":{
+        JSONArray params=r.getJSONArray(2);
+        String[] args=new String[params.length()];
+        for(int i=0;i<args.length;i++)args[i]=params.getString(i);
+        if(cmd.equals("query"))return query(r.getString(1),args);
+        db.execSQL(r.getString(1),args);break;
+      }
+      case "row":return row(r.getLong(1));
+      case "rules":return rules();
+      case "ideas":return get("ideas");
+      case "save":save(r.getJSONObject(1));break;
+      case "mark":{
+        long id=r.getLong(1);
+        mark(c,id,r.getBoolean(2));
+        if(r.getBoolean(2))c.getSystemService(NotificationManager.class).cancel((int)id);
+        break;
+      }
+      case "correct":{
+        db.beginTransaction();
+        try{
+          JSONArray learn=r.getJSONArray(3);
+          if(!learn.getString(1).isEmpty())rule(learn);
+          db.execSQL("UPDATE messages SET category=?,reason='Your correction',archived=0 WHERE id=?",
+              new Object[]{r.getInt(2),r.getLong(1)});
+          db.execSQL("UPDATE decisions SET pending=0 WHERE message_id=?",new Object[]{r.getLong(1)});
+          db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        break;
+      }
+      case "saveRule":saveRule(r.getJSONArray(1),r.getLong(2),true);break;
+      case "begin":db.beginTransaction();break;
+      case "finish":
+        try{if(r.getBoolean(1))db.setTransactionSuccessful();}
+        finally{db.endTransaction();}
+        break;
+      case "updateRows":{
+        JSONArray rows=r.getJSONArray(2);
+        for(int i=0;i<rows.length();i++){
+          JSONArray row=rows.getJSONArray(i);
+          db.execSQL(r.getString(1),new Object[]{row.getInt(0),row.getString(1),row.getLong(2)});
+        }
+        break;
+      }
+      case "history":return history(c);
+      case "audit":return testRecent(c,r.getInt(1),r.getString(2));
+      case "monitor":MmsText.set(c,r.getBoolean(1));break;
+      case "readText":{
+        JSONArray sample=r.optJSONArray(2);
+        JSONArray msg=sample==null?MmsText.latest(c,r.getBoolean(1)):sample;
+        Boolean history=msg!=null&&msg.length()>5?
+            Smart.replied(c,msg.getString(0),msg.getLong(3),msg.getLong(5)):null;
+        return a(msg,history);
+      }
+      case "predict":return Smart.predict(c,r.getString(1),r.isNull(2)?null:r.getBoolean(2));
+      case "jobStatus":return ReviewJob.state(c);
+      case "reschedule":ReviewJob.scheduleIfNeeded(c);Smart.drain(c);break;
+      case "drain":Smart.drain(c);break;
+      case "probe":
+        if(r.getString(1).equals("here"))ReviewJob.foregroundTest(c,r.getBoolean(2));
+        else ReviewJob.test(c,r.getString(1),r.getBoolean(2));
+        break;
+      case "clearRoute":clearRoute();break;
+      case "route":
+        synchronized(Models.connections){
+          if(!r.getString(2).equals(Models.connection()))throw new Exception("Connection changed");
+          p.edit().putString("autoRoute",r.getString(1)).putString("autoConnection",r.getString(2))
+              .putString("routeId",UUID.randomUUID().toString()).apply();
+        }break;
+      case "endpoint":return Models.endpoint(r.getString(1));
+      case "connection":connection(r);break;
+      case "check":
+        try{return Models.check(c,r.getBoolean(1));}catch(Exception e){return Models.describe(e);}
+      case "local":return Models.local(c,r.getString(1));
+      case "remote":{
+        String id=r.getString(1),model=r.getString(2);
+        synchronized(Models.connections){
+          if(!model.equals(get("model"+id))||id.equals("Server")&&!r.getString(5).equals(get("serverUrl")))
+            throw new Exception("Connection changed. Preview it again.");
+        }
+        return Models.cloud(id,model,r.getBoolean(3),r.getString(4));
+      }
+      case "permission":
+        c.requestPermissions(new String[]{"android.permission."+r.getString(1)},r.getInt(2));break;
+      case "notification":
+        if(Build.VERSION.SDK_INT>=33&&!c.granted("POST_NOTIFICATIONS"))
+          c.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},12);
+        else c.startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE,c.getPackageName()));
+        break;
+      case "permissions":c.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+          Uri.parse("package:"+c.getPackageName())));break;
+      case "listener":c.startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));break;
+      case "defaultApps":c.startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));break;
+      case "requestRole":{
+        RoleManager rm=c.getSystemService(RoleManager.class);
+        if(!rm.isRoleAvailable(RoleManager.ROLE_SMS))throw new Exception("No SMS role on this device");
+        c.startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_SMS),21);
+        break;
+      }
+      case "document":c.pw=r.getString(2);c.document(r.getInt(1));break;
+      case "apps":{
+        Set<String> seen=new HashSet<>();
+        JSONArray apps=a();
+        PackageManager pm=c.getPackageManager();
+        List<ResolveInfo> choices=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER),0);
+        choices.sort(new ResolveInfo.DisplayNameComparator(pm));
+        String sms=Telephony.Sms.getDefaultSmsPackage(c);
+        for(ResolveInfo info:choices){
+          String pkg=info.activityInfo.packageName;
+          if(seen.add(pkg)&&!pkg.equals(c.getPackageName())&&!pkg.equals(sms))
+            apps.put(a(pkg,info.loadLabel(pm).toString()));
+        }
+        return apps;
+      }
+      case "release":{
+        if(!Delivery.primary(c))throw new Exception("Only the default SMS app can write to the system inbox");
+        long id=r.getLong(1);JSONArray m=row(id);
+        Delivery.incoming(c,m.getString(0),m.getString(1),m.getLong(3),r.getInt(2));
+        db.execSQL("DELETE FROM local_sms WHERE message_id=?",new Object[]{id});
+        break;
+      }
+      case "open":{
+        String src=r.getString(1);
+        Intent in;
+        if(src.equals("SMS")||src.equals("Sent"))in=new Intent(Intent.ACTION_SENDTO,Uri.fromParts("smsto",r.getString(2),null));
+        else{
+          String pkg=src.equals("MMS")?Telephony.Sms.getDefaultSmsPackage(c):src;
+          in=pkg==null||pkg.equals(c.getPackageName())?null:c.getPackageManager().getLaunchIntentForPackage(pkg);
+        }
+        if(in==null)throw new Exception("Messaging app unavailable");
+        c.startActivity(in);break;
+      }
+      case "externalSms":
+        c.startActivity(new Intent(Intent.ACTION_SENDTO,Uri.fromParts("smsto",r.getString(1),null))
+            .putExtra("sms_body",r.getString(2)));break;
+      case "send":Delivery.send(c,r.getString(1),r.getString(2));break;
+      default:throw new Exception("Unknown platform call");
+    }
+    return true;
+  }
+}

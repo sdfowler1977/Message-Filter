@@ -1,6 +1,14 @@
-# Spam Denied 1.6.0
+# Spam Denied 1.7.0
 
-[Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.5.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 8. The original `local.filter` installation and its data remain separate. SHA-256 is `8ef6ccbc95d697b8c260d78321bbb92515e08f005b11b036c8d3744e1a4a8ff7`.
+[Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.6.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 9. The original `local.filter` installation and its data remain separate. SHA-256 is `245a6886da6f4e63df05780a150244b192e6f0b6637e1f9e5356f62ba2d6587f`.
+
+## Rust migration verification for 1.7.0
+
+- 49 Rust tests and two packager tests passed. The native controller tests exercise screen events, query binding, empty area defaults, sales keywords, synthetic examples, history rollback, SMS confirmation and changed model destinations.
+- SQLite checks used isolated databases. They verified fresh setup, old preset handling, repeat upgrades, preservation of messages and review labels, grouped conversations and search.
+- Eight host JVM checks exercised the native JNI entry points with synthetic platform replies. The checks included Unicode text. No real inbox or model connection was used.
+- The APK signature matches the 1.6.0 test certificate. Both Rust libraries match the cross-compiled binaries. ZIP checks, alignment, the manifest, native exports and the distribution test for Rust screen ownership passed.
+- The 1.7.0 APK has not yet been run on a phone. Earlier device results below apply to the versions identified.
 
 ## Check background AI and the configured server
 
@@ -68,6 +76,6 @@ With the app open, the two models ran together and both returned PITCH for the a
 
 ## Scope
 
-Rust owns filtering, editable signal defaults, priority, local learning, message tests, review routing, prompt generation and provider formats. Android supplies the native controls, receivers, SQLite, notifications, keystore, network transport and ML Kit interface. The [reference product's public description](https://github.com/ovehbe/junkboy#readme) provided the behavioral reference. Four controls use vector resources from the owner's [RLLM project](https://github.com/sdfowler1977/RLLM/tree/main/res/drawable).
+Rust owns screen definitions, event handling, migrations, backup formats, filtering, editable signal defaults, priority, local learning, message tests, review routing, prompt generation and provider formats. Android supplies the native controls, receivers, SQLite, notifications, keystore, network transport and ML Kit interface. The [reference product's public description](https://github.com/ovehbe/junkboy#readme) provided the behavioral reference. Four controls use vector resources from the owner's [RLLM project](https://github.com/sdfowler1977/RLLM/tree/main/res/drawable).
 
 This pass did not test live SMS or MMS arrival, background job scheduling across a reboot, backup restoration on a phone, cloud inference or x86-64 execution. The app reads downloaded MMS text only. It does not download MMS from a carrier, process media attachments or retrieve RCS.

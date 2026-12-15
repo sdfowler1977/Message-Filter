@@ -70,23 +70,6 @@ final class Smart {
     return label;
   }
 
-  static String preview(Context c, JSONArray row) throws Exception {
-    Boolean prior = row.length() > 5 ? replied(c, row.getString(0), row.getLong(3), row.getLong(5)) : null;
-    JSONObject first = classify(row, prior, "");
-    String summary = "Delivery estimate · " + first.getString("name") + "\n" + first.getString("reason");
-    summary += "\nPrior reply · " + (prior == null ? "unknown" : prior ? "yes" : "none found");
-    if (!allowed("deviceIntent")) return summary + "\nOn-device AI review is off.";
-    String label;
-    try {
-      label = predict(c, row.getString(1), prior);
-    } catch (Exception e) {
-      return summary + "\nAICore unavailable or unclear · kept the local decision.";
-    }
-    JSONObject result = classify(row, prior, label);
-    return summary + "\n\nAICore · " + label + "\nDecision · " + result.getString("name")
-        + "\n" + result.getString("reason");
-  }
-
   static void remember(long id, Boolean prior, JSONObject result) {
     if (id < 0) return;
     int past = prior == null ? -1 : prior ? 1 : 0;

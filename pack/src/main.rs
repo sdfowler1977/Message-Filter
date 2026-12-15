@@ -222,6 +222,49 @@ fn both_build_paths_include_aicore_future_adapter() {
         .all(|(hash, _)| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())));
 }
 
+#[test]
+fn published_screens_are_in_both_rust_libraries() {
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied.apk");
+    let mut archive = ZipArchive::new(File::open(apk).unwrap()).unwrap();
+    let contains = |data: &[u8], key: &str| data.windows(key.len()).any(|w| w == key.as_bytes());
+    let labels = [
+        "Preview matches",
+        "Use application reply",
+        "Test both in background",
+        "Test recent SMS",
+        "Ask about filtering",
+    ];
+    for abi in ["arm64-v8a", "x86_64"] {
+        let name = format!("lib/{abi}/libfilter.so");
+        let binary = entry(&mut archive, &name).unwrap();
+        assert!(binary.starts_with(b"\x7fELF"));
+        for symbol in [
+            "Java_local_filter_Panel_dispatch",
+            "Java_local_filter_Core_call",
+        ] {
+            assert!(contains(&binary, symbol), "{abi} lacks {symbol}");
+        }
+        for label in labels {
+            assert!(contains(&binary, label), "{abi} is missing a Rust screen");
+        }
+    }
+    let names = archive
+        .file_names()
+        .filter(|name| name.ends_with(".dex"))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert!(!names.is_empty());
+    for name in names {
+        let dex = entry(&mut archive, &name).unwrap();
+        for label in labels {
+            assert!(
+                !contains(&dex, label),
+                "Review the Android boundary for {label}"
+            );
+        }
+    }
+}
+
 fn main() -> Result<()> {
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
     let sdk = PathBuf::from(env::var_os("ANDROID_HOME").ok_or("Set ANDROID_HOME")?);

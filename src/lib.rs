@@ -3,10 +3,13 @@ mod audit;
 mod background;
 mod intent;
 mod learning;
+mod outcome;
 mod protocol;
+mod records;
 mod review;
 mod samples;
 mod signals;
+mod ui;
 use regex::{Regex, RegexBuilder};
 use serde_json::{json, Value as V};
 use signals::Filters;
@@ -302,10 +305,17 @@ pub fn run(v: &V) -> Result<V, String> {
         "proposal" => return review::proposal(v),
         "review" => return review::route(v),
         "samples" => return samples::samples(v),
+        "schema" => return Ok(records::schema(v)),
+        "export_header" => return records::header(v),
+        "export_rows" => return records::rows(v),
+        "restore_header" => return records::restore(v),
+        "ui_preview" => return ui::preview(v),
         "filter_lists" => return Ok(signals::lists()),
         "provider_request" => return review::request(v),
         "provider_answer" => return review::answer(v),
         "automatic_plan" => return Ok(background::plan(v)),
+        "automatic_outcome" => return Ok(outcome::outcome(v)),
+        "automatic_permission" => return Ok(json!(outcome::permission(v))),
         "automatic_retry" => return Ok(background::retry(v)),
         "peer_label" => return Ok(json!(background::parse_peer(s(&v["answer"])))),
         "peer_prompt" => return background::peer_prompt(v),

@@ -118,78 +118,33 @@ final class Files {
     }
   }
 
-  static final String[] settings = {
-    "hub", "attack", "archive", "group", "mute", "dismiss", "alert0", "alert1", "alert2", "alert3",
-    "alert4", "auto"
-  };
-
-  static JSONObject prefs() throws Exception {
-    JSONObject settingsOut = new JSONObject();
-    for (String k : settings) if (p.contains(k)) settingsOut.put(k, on(k));
-    return settingsOut.put("filterOptions", filters());
-  }
-
-  static String quoted(String x) {
-    return "\"" + (x.matches("(?s)^[\\s]*[=+@-].*") ? "'" : "") + x.replace("\"", "\"\"") + "\"";
-  }
-
   static void write(Context c, Uri uri, int kind, String password) throws Exception {
+    JSONObject prefs=j("filterOptions",filters());
+    for(Map.Entry<String,?> item:p.getAll().entrySet())
+      if(item.getValue() instanceof Boolean)prefs.put(item.getKey(),item.getValue());
+    String header=(String)invoke("export_header","kind",kind,"preferences",prefs,
+        "rules",kind==1?a():savedRules(),"threads",Runtime.getRuntime().availableProcessors(),
+        "records",query("SELECT count(*) FROM messages").getJSONArray(0).getInt(0));
     try (OutputStream out = c.getContentResolver().openOutputStream(uri, "wt")) {
       if (out == null) throw new IOException("Cannot open destination");
-      if (kind == 3) {
-        out.write(
-            j(
-                    "format",
-                    1,
-                    "settings",
-                    prefs(),
-                    "rules",
-                    savedRules(),
-                    "threads",
-                    Runtime.getRuntime().availableProcessors(),
-                    "records",
-                    query("SELECT count(*) FROM messages").getJSONArray(0).getInt(0))
-                .toString(2)
-                .getBytes("UTF-8"));
-        return;
-      }
-      OutputStream target = out;
-      if (kind == 2) target = new Blocks(out, password);
-      try (Writer w = new BufferedWriter(new OutputStreamWriter(target, "UTF-8"));
-          Cursor rows =
-              db.rawQuery(
-                  "SELECT "
-                      + cols
-                      + ",EXISTS(SELECT 1 FROM local_sms WHERE message_id=messages.id) FROM"
-                      + " messages ORDER BY id",
-                  null)) {
-        w.write(
-            kind == 1
-                ? "sender,body,category,time_ms,source,reason,read,archived\r\n"
-                : j("version", 2, "rules", savedRules(), "preferences", prefs()).toString() + "\n");
-        while (rows.moveToNext()) {
-          JSONArray row =
-              a(
-                  rows.getString(0),
-                  rows.getString(1),
-                  rows.getInt(2),
-                  rows.getLong(3),
-                  rows.getString(4),
-                  rows.getString(5),
-                  rows.getInt(6),
-                  rows.getInt(7),
-                  rows.getInt(9));
-          if (kind == 2) w.write(row.toString() + "\n");
-          else {
-            for (int i = 0; i < 8; i++) {
-              if (i > 0) w.write(",");
-              w.write(quoted(i == 2 ? cats[row.getInt(2)] : row.getString(i)));
-            }
-            w.write("\r\n");
+      if(kind==3){out.write(header.getBytes("UTF-8"));return;}
+      OutputStream target=kind==2 ? new Blocks(out,password) : out;
+      try(Writer w=new BufferedWriter(new OutputStreamWriter(target,"UTF-8"));
+          Cursor rows=db.rawQuery("SELECT "+cols+",EXISTS(SELECT 1 FROM local_sms WHERE "
+              +"message_id=messages.id) FROM messages ORDER BY id",null)){
+        w.write(header);
+        JSONArray batch=a();
+        while(rows.moveToNext()){
+          batch.put(a(rows.getString(0),rows.getString(1),rows.getInt(2),rows.getLong(3),
+              rows.getString(4),rows.getString(5),rows.getInt(6),rows.getInt(7),rows.getInt(9)));
+          if(batch.length()==64){
+            w.write((String)invoke("export_rows","kind",kind,"rows",batch));
+            batch=a();
           }
         }
+        if(batch.length()>0)w.write((String)invoke("export_rows","kind",kind,"rows",batch));
         w.flush();
-        if (kind == 2) ((Blocks) target).finish();
+        if(kind==2)((Blocks)target).finish();
       }
     }
   }
@@ -201,22 +156,16 @@ final class Files {
       if (in.read() != 2) throw new IOException("Unsupported backup");
       BufferedReader reader =
           new BufferedReader(new InputStreamReader(new Plain(in, password), "UTF-8"));
-      JSONObject header = new JSONObject(reader.readLine());
-      int version = header.getInt("version");
-      if (version != 1 && version != 2) throw new IOException("Unsupported version");
+      JSONObject header=(JSONObject)invoke("restore_header","header",new JSONObject(reader.readLine()));
       pref = header.getJSONObject("preferences");
       JSONArray rs = header.getJSONArray("rules");
       db.beginTransaction();
       try {
         for (int i = 0; i < rs.length(); i++) {
           JSONArray saved = rs.getJSONArray(i);
-          String kind = saved.getString(0);
-          if (kind.equals("Calls")) continue;
-          // Old backups lack row IDs. Import their area rules paused for review.
-          if (version == 1 && kind.equals("Area")
-              && query("SELECT 1 FROM rules WHERE kind='Area' AND value=?", saved.getString(1)).length() > 0)
-            continue;
-          saveRule(saved, -1, version == 1 ? !kind.equals("Area") : saved.getInt(3) == 1);
+          if(saved.getBoolean(4) && query("SELECT 1 FROM rules WHERE kind='Area' AND value=?",
+              saved.getString(1)).length()>0)continue;
+          saveRule(saved,-1,saved.getInt(3)==1);
         }
         String line;
         while ((line = reader.readLine()) != null) {
@@ -244,7 +193,10 @@ final class Files {
       }
     }
     SharedPreferences.Editor edit = p.edit();
-    for (String k : settings) if (pref.has(k)) edit.putBoolean(k, pref.getBoolean(k));
+    for(Iterator<String> keys=pref.keys();keys.hasNext();){
+      String k=keys.next();
+      if(pref.get(k) instanceof Boolean)edit.putBoolean(k,pref.getBoolean(k));
+    }
     if (pref.optJSONObject("filterOptions") != null)
       edit.putString("filterOptions", pref.getJSONObject("filterOptions").toString());
     edit.apply();

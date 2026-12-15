@@ -25,52 +25,22 @@ class Core {
   static synchronized void init(Context c) {
     if (db != null) return;
     p = c.getSharedPreferences("preferences", 0);
-    db = c.openOrCreateDatabase("inbox", 0, null);
-    db.enableWriteAheadLogging();
-    db.execSQL(
-        "CREATE TABLE IF NOT EXISTS local_sms(message_id INTEGER PRIMARY KEY,subscription"
-            + " INTEGER)");
-    db.execSQL(
-        "CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,sender TEXT,body TEXT,category"
-            + " INTEGER,stamp INTEGER,source TEXT,reason TEXT,seen INTEGER DEFAULT 0,archived"
-            + " INTEGER DEFAULT 0,UNIQUE(sender,body,stamp,source))");
-    db.execSQL("CREATE INDEX IF NOT EXISTS dates ON messages(stamp DESC)");
-    db.execSQL("CREATE TABLE IF NOT EXISTS decisions(message_id INTEGER PRIMARY KEY,"
-        + " past INTEGER,intent TEXT,pending INTEGER)");
-    db.execSQL(
-        "CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,kind TEXT,value TEXT,category"
-            + " INTEGER,UNIQUE(kind,value))");
-    if (db.getVersion() < 2) {
-      db.beginTransaction();
+    SQLiteDatabase inbox=c.openOrCreateDatabase("inbox",0,null);
+    try {
+      inbox.enableWriteAheadLogging();
+      JSONObject schema=(JSONObject)invoke("schema","version",inbox.getVersion(),
+          "presets",p.getBoolean("areaDefaults",false));
+      JSONArray statements=schema.getJSONArray("statements");
+      inbox.beginTransaction();
       try {
-        db.execSQL("ALTER TABLE rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
-        // Version 1 inserted two paired presets before the first user rule.
-        // Edits used INSERT OR REPLACE and therefore received new row IDs.
-        // Retain the untouched preset rows outside the active rule collection.
-        if (p.getBoolean("areaDefaults", false))
-          db.execSQL("UPDATE rules SET kind='PresetArchive',enabled=0 WHERE kind='Area'"
-              + " AND EXISTS (SELECT 1 FROM rules AS pair WHERE pair.kind='Calls'"
-              + " AND pair.value=rules.value AND pair.id=rules.id+1 AND"
-              + " ((rules.id=1 AND rules.category=4 AND pair.category=2) OR"
-              + " (rules.id=3 AND rules.category=1 AND pair.category=1)))");
-        db.setVersion(2);
-        db.setTransactionSuccessful();
-      } finally {
-        db.endTransaction();
-      }
-    }
-    if (db.getVersion() < 3) {
-      db.beginTransaction();
-      try {
-        db.execSQL("ALTER TABLE decisions ADD COLUMN due INTEGER DEFAULT 0");
-        db.execSQL("ALTER TABLE decisions ADD COLUMN tries INTEGER DEFAULT 0");
-        db.execSQL("ALTER TABLE decisions ADD COLUMN detail TEXT DEFAULT ''");
-        db.execSQL("ALTER TABLE decisions ADD COLUMN peer TEXT DEFAULT ''");
-        db.execSQL("ALTER TABLE decisions ADD COLUMN route TEXT DEFAULT ''");
-        db.execSQL("CREATE INDEX IF NOT EXISTS queued ON decisions(pending,due)");
-        db.setVersion(3);
-        db.setTransactionSuccessful();
-      } finally {db.endTransaction();}
+        for (int i=0;i<statements.length();i++) inbox.execSQL(statements.getString(i));
+        if(inbox.getVersion()!=schema.getInt("version"))inbox.setVersion(schema.getInt("version"));
+        inbox.setTransactionSuccessful();
+      } finally {inbox.endTransaction();}
+      db=inbox;
+    } catch (Exception e) {
+      inbox.close();
+      throw new IllegalStateException("Cannot initialize message storage",e);
     }
   }
 
@@ -298,64 +268,6 @@ class Core {
         .putString("last", new Date() + " · " + e.getClass().getSimpleName() + " " + e.getMessage())
         .apply();
     refresh(c);
-  }
-
-  static int bulk(boolean apply, JSONArray rule) throws Exception {
-    return bulk(apply, rule, null);
-  }
-
-  static int bulk(boolean apply, JSONArray rule, StringBuilder samples) throws Exception {
-    return bulk(apply, rule, samples, -1);
-  }
-
-  static int bulk(boolean apply, JSONArray rule, StringBuilder samples, long original) throws Exception {
-    int changed = 0;
-    long last = 0;
-    db.beginTransaction();
-    try {
-      // Preview uses the same rule replacement as Save and rolls it back.
-      if (rule != null) saveRule(rule, original, true);
-      while (true) {
-        JSONArray rows =
-            query(
-                "SELECT "
-                    + cols
-                    + ",past,intent,peer FROM messages LEFT JOIN decisions ON message_id=id"
-                    + " WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",
-                "" + last);
-        if (rows.length() == 0) break;
-        JSONArray results = (JSONArray) invoke("screen_batch", "rows", rows);
-        for (int i = 0; i < rows.length(); i++) {
-          JSONArray m = rows.getJSONArray(i);
-          last = m.getLong(8);
-          JSONObject d = results.getJSONObject(i);
-          int cat = d.getInt("category");
-          if (m.getInt(2) != cat) {
-            changed++;
-            if (samples != null && changed <= 8) {
-              String body = m.getString(1);
-              samples
-                  .append("\n\n")
-                  .append(m.getString(0))
-                  .append("  ·  ")
-                  .append(cats[m.getInt(2)])
-                  .append(" → ")
-                  .append(cats[cat])
-                  .append("\n")
-                  .append(body.substring(0, Math.min(95, body.length())));
-            }
-          }
-          if (apply)
-            db.execSQL(
-                "UPDATE messages SET category=?,reason=? WHERE id=?",
-                new Object[] {cat, d.getString("reason"), last});
-        }
-      }
-      if (apply) db.setTransactionSuccessful();
-      return changed;
-    } finally {
-      db.endTransaction();
-    }
   }
 
   static JSONObject testRecent(Context c, int limit, String keywords) throws Exception {

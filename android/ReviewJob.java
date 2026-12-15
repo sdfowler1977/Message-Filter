@@ -172,7 +172,7 @@ public final class ReviewJob extends JobService {
     JSONObject result=run.decision(msg,false);
     String end=phase(c);
     probeStatus((reply?"follow-up":"pitch")+" · "+(mode.isEmpty()?"device":mode)+" · "+start+" → "+end+" · "+(SystemClock.elapsedRealtime()-began)+" ms\n"
-        +run.summary()+" · "+result.getString("name"));
+        +run.outcome(0,start).getString("summary")+" · "+result.getString("name"));
   }
 
   // Only built-in synthetic test metadata goes to logcat.
@@ -210,13 +210,12 @@ public final class ReviewJob extends JobService {
       if (!Smart.visible && !Smart.allowed("backgroundAI")) return;
       if (!mode.isEmpty() && (!mode.equals(Models.autoRoute()) || !binding.equals(get("routeId")))) continue;
       JSONObject result=run.decision(row,prior);
-      boolean pending=run.pending();
       int tries=row.getInt(8);
-      JSONObject retry=pending ? run.retry(tries) : null;
-      long wait=pending?retry.getLong("wait"):0;
+      JSONObject outcome=run.outcome(tries,phase);
+      boolean pending=outcome.getBoolean("pending");
+      long wait=outcome.getLong("wait");
       long due=wait<0?-1:wait==0?0:System.currentTimeMillis()+wait;
-      String note=phase+" · "+run.summary();
-      if (pending) note+=wait<0?" · retry on open":" · retry after "+((wait+59999)/60000)+" min";
+      String note=outcome.getString("note");
       int category=result.getInt("category");
       ContentValues values=new ContentValues();
       values.put("category",category);

@@ -1,0 +1,194 @@
+//! Portable inbox schema, migrations and stream formats. Storage handles,
+//! document pickers and authenticated encryption stay on the platform.
+use crate::{json, s, Rule, CATS, V};
+
+pub(super) fn schema(v: &V) -> V {
+    let version = v["version"].as_u64().unwrap_or_default();
+    let mut sql=vec![
+ "CREATE TABLE IF NOT EXISTS local_sms(message_id INTEGER PRIMARY KEY,subscription INTEGER)",
+ "CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,sender TEXT,body TEXT,category INTEGER,stamp INTEGER,source TEXT,reason TEXT,seen INTEGER DEFAULT 0,archived INTEGER DEFAULT 0,UNIQUE(sender,body,stamp,source))",
+ "CREATE INDEX IF NOT EXISTS dates ON messages(stamp DESC)",
+ "CREATE TABLE IF NOT EXISTS decisions(message_id INTEGER PRIMARY KEY,past INTEGER,intent TEXT,pending INTEGER)",
+ "CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,kind TEXT,value TEXT,category INTEGER,UNIQUE(kind,value))"];
+    if version < 2 {
+        sql.push("ALTER TABLE rules ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1");
+        // Original paired presets were inserted before any editable records.
+        // Edited rows have different IDs and must stay active.
+        if v["presets"] == true {
+            sql.push(
+                "UPDATE rules SET kind='PresetArchive',enabled=0 WHERE kind='Area' \
+ AND EXISTS (SELECT 1 FROM rules AS pair WHERE pair.kind='Calls' AND pair.value=rules.value \
+ AND pair.id=rules.id+1 AND ((rules.id=1 AND rules.category=4 AND pair.category=2) OR \
+ (rules.id=3 AND rules.category=1 AND pair.category=1)))",
+            );
+        }
+    }
+    if version < 3 {
+        sql.extend([
+            "ALTER TABLE decisions ADD COLUMN due INTEGER DEFAULT 0",
+            "ALTER TABLE decisions ADD COLUMN tries INTEGER DEFAULT 0",
+            "ALTER TABLE decisions ADD COLUMN detail TEXT DEFAULT ''",
+            "ALTER TABLE decisions ADD COLUMN peer TEXT DEFAULT ''",
+            "ALTER TABLE decisions ADD COLUMN route TEXT DEFAULT ''",
+            "CREATE INDEX IF NOT EXISTS queued ON decisions(pending,due)",
+        ]);
+    }
+    json!({"version":version.max(3),"statements":sql})
+}
+
+fn settings(p: &V) -> V {
+    let mut result = json!({});
+    for key in [
+        "hub", "attack", "archive", "group", "mute", "dismiss", "alert0", "alert1", "alert2",
+        "alert3", "alert4", "auto",
+    ] {
+        if p[key].is_boolean() {
+            result[key] = p[key].clone();
+        }
+    }
+    if p["filterOptions"].is_object() {
+        result["filterOptions"] = p["filterOptions"].clone();
+    }
+    result
+}
+
+pub(super) fn header(v: &V) -> Result<V, String> {
+    let prefs = settings(&v["preferences"]);
+    let rules = &v["rules"];
+    match v["kind"].as_i64() {
+        Some(1) => Ok(json!(
+            "sender,body,category,time_ms,source,reason,read,archived\r\n"
+        )),
+        Some(2) => Ok(json!(format!(
+            "{}\n",
+            json!({"version":2,"rules":rules,"preferences":prefs})
+        ))),
+        Some(3) => Ok(json!(serde_json::to_string_pretty(
+            &json!({"format":1,"settings":prefs,"rules":rules,
+ "threads":v["threads"],"records":v["records"]})
+        )
+        .map_err(|e| e.to_string())?)),
+        _ => Err("Unknown export format".into()),
+    }
+}
+
+pub(super) fn restore(v: &V) -> Result<V, String> {
+    let header = &v["header"];
+    let legacy = header["version"] == 1;
+    if !legacy && header["version"] != 2 {
+        return Err("Unsupported backup version".into());
+    }
+    let mut rules = vec![];
+    let saved = header["rules"].as_array().ok_or("Backup has no rules")?;
+    for rule in saved {
+        if rule[0] == "Calls" {
+            continue;
+        }
+        Rule::parse(rule)?;
+        let enabled = if legacy {
+            rule[0] != "Area"
+        } else {
+            match rule[3].as_u64() {
+                Some(0) => false,
+                Some(1) => true,
+                _ => return Err("Invalid rule state".into()),
+            }
+        };
+        rules.push(json!([
+            rule[0],
+            rule[1],
+            rule[2],
+            i32::from(enabled),
+            legacy && rule[0] == "Area"
+        ]));
+    }
+    Ok(json!({"preferences":settings(&header["preferences"]),"rules":rules}))
+}
+
+fn quote(text: &str) -> String {
+    let prefix = if text.trim_start().starts_with(['=', '+', '-', '@']) {
+        "'"
+    } else {
+        ""
+    };
+    format!("\"{prefix}{}\"", text.replace('"', "\"\""))
+}
+
+pub(super) fn rows(v: &V) -> Result<V, String> {
+    let mut out = String::new();
+    for row in v["rows"].as_array().ok_or("Missing export rows")? {
+        let fields = row.as_array().ok_or("Invalid export row")?;
+        let cat = row[2]
+            .as_u64()
+            .and_then(|n| CATS.get(n as usize))
+            .ok_or("Invalid category")?;
+        if fields.len() != 9 {
+            return Err("Invalid export row".into());
+        }
+        if v["kind"] == 2 {
+            out.push_str(&row.to_string());
+            out.push('\n');
+            continue;
+        }
+        if v["kind"] != 1 {
+            return Err("Unknown export format".into());
+        }
+        for (i, x) in fields[..8].iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            if i == 2 {
+                out.push_str(&quote(cat));
+            } else if x.is_string() {
+                out.push_str(&quote(s(x)));
+            } else {
+                out.push_str(&quote(&x.to_string()));
+            }
+        }
+        out.push_str("\r\n");
+    }
+    Ok(json!(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn backups_exclude_connection_details_and_keep_switches() {
+        let q = json!({"kind":2,"rules":[["Keyword","trees",4,0]],"preferences":{"group":true,"keyServer":"private","serverUrl":"private","routeId":"private","filterOptions":{"areas":false}}});
+        let text = header(&q).unwrap();
+        assert!(!s(&text).contains("private"));
+        let h: V = serde_json::from_str(s(&text)).unwrap();
+        let saved = restore(&json!({"header":h})).unwrap();
+        assert_eq!(
+            saved["preferences"],
+            json!({"group":true,"filterOptions":{"areas":false}})
+        );
+        assert_eq!(saved["rules"][0][3], 0);
+    }
+    #[test]
+    fn old_area_rules_are_restored_paused_and_do_not_replace_personal_rules() {
+        let old =
+            restore(&json!({"header":{"version":1,"rules":[["Area","416",4],["Calls","416",1]]}}))
+                .unwrap();
+        assert_eq!(old["rules"], json!([["Area", "416", 4, 0, true]]));
+    }
+    #[test]
+    fn csv_protects_formulas_and_uses_category_names() {
+        let row = json!([
+            " +45",
+            "=HYPERLINK(\"demo\")",
+            2,
+            123,
+            "SMS",
+            "line\nnext",
+            1,
+            0,
+            1
+        ]);
+        let result = rows(&json!({"kind":1,"rows":[row]})).unwrap();
+        assert_eq!(s(&result),"\"' +45\",\"'=HYPERLINK(\"\"demo\"\")\",\"Notification\",\"123\",\"SMS\",\"line\nnext\",\"1\",\"0\"\r\n");
+        let backup = rows(&json!({"kind":2,"rows":[row]})).unwrap();
+        assert_eq!(serde_json::from_str::<V>(s(&backup)).unwrap(), row);
+    }
+}
