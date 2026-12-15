@@ -1,10 +1,12 @@
 # Spam Denied
 
-[Install Spam Denied 1.7.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.7.0](distribution/Spam-Denied-Release.apk) · [Device checks](TESTING.md)
 
 Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. Rust runs the screen controllers, inbox, rule editors, classification, model routing and data formats. Android adapters render native controls and provide phone services. See [Rust and the Android boundary](review/rust-1.7.md). This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
-**Upgrading the test app.** Install `distribution/Spam-Denied.apk` over the existing Spam Denied test package. The older `Message-Filter.apk` uses a different package ID and is retained for previous installations.
+**Upgrading the original app.** Install [Spam-Denied-Release.apk](distribution/Spam-Denied-Release.apk) over the original Message Filter installation. It retains the `local.filter` package ID and original release certificate.
+
+**Upgrading the test app.** [Spam-Denied.apk](distribution/Spam-Denied.apk) retains the separate `local.filter.test` package ID and test certificate. The release installs alongside that test app. Back up its data before removing it.
 
 **Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run rules** or **Check with local AI**. No area codes or personal keywords are preselected.
 
