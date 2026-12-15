@@ -1,10 +1,14 @@
-# Message Filter
+# Spam Denied
 
-[Install Message Filter Test 1.3.0](distribution/Message-Filter-Test.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.4.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
 
-Message Filter is an Android SMS inbox with optional chat notification indexing. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
+Spam Denied is an Android SMS inbox with optional chat notification indexing. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
 **Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run filter**. No area codes or personal keywords are preselected.
+
+**Try it on this phone.** Open **Test → Test recent SMS**. Choose the number of incoming SMS to check (1–200, initially 50). Enter optional keywords separated by commas, then tap **Run local test**. This reads the system SMS inbox and runs your current rules locally. The test leaves messages and read status untouched. No SMS is imported or sent to a model.
+
+The report counts each message once. It also counts texts with recognized opt-out wording and shows how many of those were classified as notifications, transactions or junk. With keywords entered, compare the additional messages that would go to Junk using any of your keywords alone or requiring sales or opt-out wording too. Existing rules and protections apply. The totals describe the filter’s decisions. You decide which texts are unwanted. The test never saves a rule.
 
 ## Managing unwanted messages
 
@@ -45,7 +49,7 @@ The Rust packager uses Android platform 35, build-tools 35.0.0, NDK r27c, JDK 21
     cargo test --locked --manifest-path pack/Cargo.toml
     cargo run --locked --manifest-path pack/Cargo.toml
 
-The packager validates the Maven inputs against `modules.sha256`, cross-compiles both native libraries, packages classes and notices, aligns the APK and verifies the signature. Output is `out/test/Message-Filter-Test.apk`. Keep signing keys and passwords out of source control.
+The packager validates the Maven inputs against `modules.sha256`, cross-compiles both native libraries, packages classes and notices, aligns the APK and verifies the signature. Output is `out/test/Spam-Denied.apk`. Keep signing keys and passwords out of source control.
 
 ## Build the original package ID on Linux
 
@@ -58,19 +62,20 @@ Use Linux x86-64 with Java 21, Rust 1.90, the Android NDK r27c, Bash, zip, unzip
     export KEYPASS
     bash build.sh
 
-The first build fetches the pinned SDK components and libraries. Output is out/Filter.apk. SDK bindings for the optional on-device prompt feature are packaged in the APK. No browser or scripting runtime is required. The shell files are build tools only.
+The first build fetches the pinned SDK components and libraries. Output is `out/Spam-Denied.apk`. SDK bindings for the optional on-device prompt feature are packaged in the APK. No browser or scripting runtime is required. The shell files are build tools only.
 
 The Rust command-line program accepts one JSON request per line through `cargo run --locked`. It has no implicit access to the phone. Rules have the form [kind, value, category]. Categories 0–4 are General, Promotion, Notification, Transaction and Junk. Keyword matches whole words. Lead additionally requires sales or opt-out wording.
 
     {"op":"classify","message":["Marketplace","Healthcare. Reply STOP"],"rules":[["Lead","healthcare",4]]}
     {"op":"batch","rows":[["Store","Flash sale. Reply STOP"],["Bank","Payment received. Reply STOP"]],"filters":{"junkOffers":true}}
     {"op":"filter_lists"}
+    {"op":"audit","rows":[["Clinic","Healthcare appointment. Reply STOP"],["Agency","Healthcare. Text STOP"]],"keywords":"healthcare"}
 
 ## Area history and recovery
 
 Area history ranks up to 1,500 recent SMS by the number classified as promotions or junk before the area policy. Review the count of other texts and distinct senders before changing a rule. This helps prevent a block from manufacturing its own evidence. Nothing is sent to a provider by this view.
 
-When the app holds the SMS role, the optional local-only setting stores new junk in the private inbox instead of inserting it in the system provider. Open a held message and choose Copy to system SMS inbox to release it. Back up before uninstalling. Automatic system deletion is deliberately replaced with this reversible action. A separate auto-archive option controls visibility inside Message Filter.
+When the app holds the SMS role, the optional local-only setting stores new junk in the private inbox instead of inserting it in the system provider. Open a held message and choose Copy to system SMS inbox to release it. Back up before uninstalling. Automatic system deletion is deliberately replaced with this reversible action. A separate auto-archive option controls visibility inside Spam Denied.
 
 ## Local integrations
 

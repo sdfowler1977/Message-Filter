@@ -16,6 +16,6 @@ done
 zip -q -r base.apk classes*.dex lib
 (cd resources && zip -qr ../base.apk .)
 "$bt/zipalign" -f 4 base.apk aligned.apk
-"$bt/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYPASS --out Filter.apk aligned.apk
-"$bt/apksigner" verify --verbose Filter.apk
-"$bt/aapt" dump badging Filter.apk|head -10
+"$bt/apksigner" sign --ks "$KEYSTORE" --ks-pass env:KEYPASS --out Spam-Denied.apk aligned.apk
+"$bt/apksigner" verify --verbose Spam-Denied.apk
+"$bt/aapt" dump badging Spam-Denied.apk|head -10

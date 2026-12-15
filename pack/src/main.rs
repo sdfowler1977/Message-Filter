@@ -280,11 +280,7 @@ fn main() -> Result<()> {
         .args(&libs.jars))?;
     let manifest = fs::read_to_string("AndroidManifest.xml")?
         .replace("package=\"local.filter\"", &format!("package=\"{APP}\""))
-        .replace("android:name=\".", "android:name=\"local.filter.")
-        .replace(
-            "android:label=\"Message Filter\"",
-            "android:label=\"Message Filter Test\"",
-        );
+        .replace("android:name=\".", "android:name=\"local.filter.");
     let xml = output.join("AndroidManifest.xml");
     fs::write(&xml, manifest)?;
     let base = output.join("base.apk");
@@ -318,7 +314,7 @@ fn main() -> Result<()> {
     }
     drop(apk.finish()?);
     let aligned = output.join("aligned.apk");
-    let signed = output.join("Message-Filter-Test.apk");
+    let signed = output.join("Spam-Denied.apk");
     run(Command::new(bt.join("zipalign"))
         .args(["-f", "-P", "16", "4"])
         .arg(&base)

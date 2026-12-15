@@ -38,7 +38,7 @@ pub(super) fn words(text: &str) -> String {
         .join(" ")
 }
 
-fn whole(normalized: &str, term: &str) -> bool {
+pub(super) fn whole(normalized: &str, term: &str) -> bool {
     normalized.match_indices(term).any(|(start, _)| {
         (start == 0 || normalized.as_bytes()[start - 1] == b' ')
             && (start + term.len() == normalized.len()
@@ -105,16 +105,18 @@ impl Filters {
         self.options[key] != false
     }
 
+    pub(super) fn contains(&self, group: &str, body: &str, normalized: &str) -> bool {
+        self.cues.get(group).is_some_and(|list| {
+            list.iter().any(|term| match term {
+                Cue::Words(term) => whole(normalized, term),
+                Cue::Literal(term) => body.contains(term),
+            })
+        })
+    }
+
     pub(super) fn decide(&self, rules: &[Rule], body: &str) -> V {
         let normalized = words(body);
-        let has = |group: &str| {
-            self.cues.get(group).is_some_and(|list| {
-                list.iter().any(|term| match term {
-                    Cue::Words(term) => whole(&normalized, term),
-                    Cue::Literal(term) => body.contains(term),
-                })
-            })
-        };
+        let has = |group: &str| self.contains(group, body, &normalized);
         let link = has("links");
         let urgent = has("urgent");
         let request = has("request");

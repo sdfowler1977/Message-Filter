@@ -1,4 +1,5 @@
 mod areas;
+mod audit;
 mod learning;
 mod protocol;
 mod review;
@@ -252,7 +253,7 @@ pub fn run(v: &V) -> Result<V, String> {
     {
         return Err("Enter sender and message text".into());
     }
-    if matches!(s(&v["op"]), "batch" | "preview")
+    if matches!(s(&v["op"]), "batch" | "preview" | "audit")
         && (!v["rows"].is_array() || rows.iter().any(|r| !r[0].is_string() || !r[1].is_string()))
     {
         return Err("Expected rows containing sender and text".into());
@@ -296,7 +297,7 @@ pub fn run(v: &V) -> Result<V, String> {
         "filter_lists" => return Ok(signals::lists()),
         "provider_request" => return review::request(v),
         "provider_answer" => return review::answer(v),
-        "classify" | "batch" | "preview" | "areas" => (),
+        "classify" | "batch" | "preview" | "areas" | "audit" => (),
         _ => return Err("Unknown operation".into()),
     }
     let mut rules = v["rules"]
@@ -307,6 +308,9 @@ pub fn run(v: &V) -> Result<V, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let filters = Filters::new(v);
     rules.retain(|rule| filters.active(&rule.kind));
+    if v["op"] == "audit" {
+        return audit::summary(rows, rules, &filters, s(&v["keywords"]));
+    }
     if v["op"] == "areas" {
         return Ok(areas::summarize(rows, &rules, &filters));
     }

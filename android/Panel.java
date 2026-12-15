@@ -383,7 +383,8 @@ public class Panel extends Activity {
     root.removeAllViews();
     LinearLayout top = box(true);
     top.addView(iconButton("actions", "Menu", this::menu));
-    TextView title = label(thread.isEmpty() ? page : thread, 21, INK);
+    String heading = page.equals("Inbox") ? getApplicationInfo().loadLabel(getPackageManager()).toString() : page;
+    TextView title = label(thread.isEmpty() ? heading : thread, 21, INK);
     title.setSingleLine();
     title.setEllipsize(TextUtils.TruncateAt.END);
     title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1217,11 +1218,93 @@ public class Panel extends Activity {
         });
   }
 
+  String testSummary(JSONObject report, boolean compare) throws JSONException {
+    int total = report.getInt("total");
+    if (total == 0) return "No incoming SMS found. This test excludes MMS and RCS.";
+    JSONArray counts = report.getJSONArray("counts"), opt = report.getJSONArray("optOut");
+    int stops = 0;
+    StringBuilder out = new StringBuilder("Tested ").append(total).append(" incoming SMS");
+    for (int i = 0; i < cats.length; i++) {
+      stops += opt.getInt(i);
+      out.append(i % 2 == 0 ? "\n" : "    ").append(cats[i]).append(" ").append(counts.getInt(i));
+    }
+    out.append("\n\nOpt-out wording ").append(stops)
+        .append("\nNotifications or transactions ").append(opt.getInt(2) + opt.getInt(3))
+        .append("\nJunk with opt-out wording ").append(opt.getInt(4));
+    if (compare) {
+      out.append("\n\nKeyword matches ").append(report.getInt("matched"))
+          .append(" · already Junk ").append(report.getInt("existingJunk"));
+      if (report.getBoolean("keywordsEnabled")) {
+        out.append("\nAdditional Junk with a keyword alone ").append(report.getInt("keywordJunk"))
+            .append("\nWith sales or opt-out wording required ").append(report.getInt("leadJunk"));
+      } else out.append("\nKeyword rules are paused.");
+    }
+    return out.toString();
+  }
+
+  void recentTest() {
+    LinearLayout l = sheet();
+    Dialog d = popup("Recent SMS", l);
+    add(l, label("Check incoming SMS on this phone. Nothing gets imported, marked read or sent to AI.",
+        14, SOFT));
+    LinearLayout size = box(true);
+    weight(size, label("Latest SMS (1–200)", 14, INK));
+    EditText count = field("Count", "50"), terms = field("Optional keywords", "");
+    count.setInputType(InputType.TYPE_CLASS_NUMBER);
+    weight(size, count);
+    add(l, size);
+    add(l, terms);
+    add(l, label("Separate words or phrases with commas. Compare two ways to filter them without saving rules.",
+        14, SOFT));
+    TextView result = label("", 15, AQUA);
+    int[] generation = {0};
+    TextWatcher reset = new TextWatcher() {
+      public void beforeTextChanged(CharSequence t, int start, int count, int after) {}
+      public void onTextChanged(CharSequence t, int start, int before, int count) {}
+      public void afterTextChanged(Editable t) {
+        generation[0]++;
+        result.setText("");
+      }
+    };
+    count.addTextChangedListener(reset);
+    terms.addTextChangedListener(reset);
+    add(l, button("Run local test", true, () -> {
+      String input = count.getText().toString().trim();
+      if (!input.matches("[0-9]{1,3}") || Integer.parseInt(input) < 1 || Integer.parseInt(input) > 200)
+        throw new Exception("Choose 1–200 messages");
+      int limit = Integer.parseInt(input);
+      String words = terms.getText().toString().trim();
+      if (!granted("READ_SMS")) {
+        requestPermissions(new String[] {"android.permission.READ_SMS"}, 14);
+        result.setText("After allowing SMS access, tap Run local test again.");
+        return;
+      }
+      int request = ++generation[0];
+      result.setText("Checking on this phone…");
+      io.execute(() -> {
+        String status;
+        try {
+          status = testSummary(testRecent(this, limit, words), !words.isEmpty());
+        } catch (IllegalArgumentException e) {
+          status = "Check the keywords and try again. Each phrase must include a letter or number.";
+        } catch (Exception e) {
+          status = "Couldn’t read the SMS inbox. Check SMS access and try again.";
+        }
+        String output = status;
+        runOnUiThread(() -> {
+          if (d.isShowing() && request == generation[0]) result.setText(output);
+        });
+      });
+    }));
+    add(l, result);
+  }
+
   void test() throws Exception {
     LinearLayout l = sheet();
     EditText sender = field("Sender", ""), message = field("Message to test", "");
     TextView answer = label("", 16, AQUA);
     add(l, label("Try your current rules. Samples stay out of your inbox.", 14, SOFT));
+    item(l, "Test recent SMS", this::recentTest);
     JSONArray samples = (JSONArray) invoke("samples");
     LinearLayout row = null;
     for (int i = 0; i < samples.length(); i++) {
@@ -1366,7 +1449,7 @@ public class Panel extends Activity {
     popup("Settings", l);
     toggle(l, "attack", "Under attack", false);
     toggle(l, "archive", "Auto-archive new junk", false);
-    toggle(l, "localJunk", "Keep new junk only in Message Filter", false);
+    toggle(l, "localJunk", "Keep new junk only in Spam Denied", false);
     l.addView(
         label(
             "Requires the default SMS role. Held texts stay recoverable here. Back them up before"
@@ -1432,6 +1515,7 @@ public class Panel extends Activity {
   void data() {
     LinearLayout l = sheet();
     Dialog dataWindow = popup("Data & history", l);
+    item(l, "Test recent SMS", this::recentTest);
     item(
         l,
         "Import SMS inbox",
@@ -1490,7 +1574,7 @@ public class Panel extends Activity {
     if (kind != 4)
       pick.putExtra(
           Intent.EXTRA_TITLE,
-          "Message-Filter__"
+          "Spam-Denied__"
               + (kind == 1 ? "Messages" : kind == 2 ? "Backup" : "Configuration")
               + "__"
               + new java.text.SimpleDateFormat("yyyy-MM-dd__HH-mm-ssZ", Locale.US)

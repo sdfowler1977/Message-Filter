@@ -112,7 +112,7 @@ class Core {
   static Object invoke(String op, Object... fields) throws Exception {
     JSONObject req = j(fields).put("op", op);
     if (op.equals("areas") || op.equals("classify") || op.equals("batch")
-        || op.equals("preview") || op.equals("samples"))
+        || op.equals("preview") || op.equals("samples") || op.equals("audit"))
       req.put("rules", rules()).put("filters", filters()).put("attack", on("attack"));
     JSONObject r = new JSONObject(call(req.toString()));
     if (r.has("error")) throw new IllegalArgumentException(r.getString("error"));
@@ -338,6 +338,26 @@ class Core {
     } finally {
       db.endTransaction();
     }
+  }
+
+  static JSONObject testRecent(Context c, int limit, String keywords) throws Exception {
+    if (limit < 1 || limit > 200) throw new IllegalArgumentException("Choose 1–200 messages");
+    JSONArray rows = new JSONArray();
+    try (Cursor cursor =
+        c.getContentResolver()
+            .query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                new String[] {"address", "body"},
+                null,
+                null,
+                "date DESC, _id DESC")) {
+      if (cursor == null) throw new Exception("SMS inbox unavailable");
+      while (rows.length() < limit && cursor.moveToNext()) {
+        if (!cursor.isNull(1))
+          rows.put(a(cursor.isNull(0) ? "" : cursor.getString(0), cursor.getString(1)));
+      }
+    }
+    return (JSONObject) invoke("audit", "rows", rows, "keywords", keywords);
   }
 
   static int history(Context c) throws Exception {

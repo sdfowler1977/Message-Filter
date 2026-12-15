@@ -30,7 +30,7 @@ public final class Delivery extends BroadcastReceiver {
   }
 
   static void send(Context c, String number, String body) throws Exception {
-    if (!primary(c)) throw new Exception("Choose Message Filter as the SMS app to send directly");
+    if (!primary(c)) throw new Exception("Choose Spam Denied as the SMS app to send directly");
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
     SmsManager sm = SmsManager.getDefault();
