@@ -1,6 +1,6 @@
 # Spam Denied
 
-[Install Spam Denied 1.7.0](distribution/Spam-Denied-Release.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.7.1](distribution/Spam-Denied-Release.apk) · [Device checks](TESTING.md)
 
 Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. Rust runs the screen controllers, inbox, rule editors, classification, model routing and data formats. Android adapters render native controls and provide phone services. See [Rust and the Android boundary](review/rust-1.7.md). This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
