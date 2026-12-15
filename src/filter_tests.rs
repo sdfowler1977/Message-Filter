@@ -183,3 +183,81 @@ fn preview_batch_history_and_single_classification_use_the_same_options() {
     batch["filters"]["keywords"] = json!(false);
     assert_eq!(run(&batch).unwrap()[0]["junk"], 0);
 }
+
+#[test]
+fn recruiting_requires_context_and_respects_edits() {
+    let ad = "Hiring delivery staff! Apply today. Paid training and benefits package.";
+    assert_eq!(text(ad, json!([]), json!({}))["category"], 1);
+    let junk = json!({});
+    for body in [
+        ad,
+        "Recruiter here. Would you be interested in a new role?",
+        "Open positions nearby. Text STOP to unsubscribe.",
+        "Our staffing agency saw your resume.",
+    ] {
+        let d = text(body, json!([]), junk.clone());
+        assert_eq!(d["category"], 1, "{body}");
+        assert_eq!(d["recruiting"], true);
+    }
+    for opts in [
+        json!({"recruiting":false}),
+        json!({"paused":{"jobs":true}}),
+        json!({"terms":{"outreach":""}}),
+        json!({"automatic":false}),
+    ] {
+        assert_eq!(text("Hiring! Apply now", json!([]), opts)["category"], 0);
+    }
+    let edited = json!({"terms":{"jobs":"open roles","outreach":"send bio"}});
+    assert_eq!(
+        text("Open roles. Send bio.", json!([]), edited.clone())["category"],
+        1
+    );
+    assert_eq!(text("Hiring. Apply now", json!([]), edited)["category"], 0);
+    assert_eq!(
+        text(ad, json!([["Trust", "3125550103", 0]]), junk)["category"],
+        0
+    );
+}
+
+#[test]
+fn recruiting_keeps_payment_and_interview_protections() {
+    for (msg, cat) in [
+        ("Is your department hiring?", 0),
+        ("My recruiter called.", 0),
+        ("Did you apply for the job?", 0),
+        ("Paid the rent.", 3),
+        (
+            "Your interview is tomorrow. Recruiter alerts. Reply STOP.",
+            2,
+        ),
+        ("Thanks for applying. Hiring updates. Text STOP.", 2),
+        ("Recruiter login code is 1234. Reply STOP.", 2),
+        ("Card ending 1234 paid the recruiter. Reply STOP.", 3),
+        ("Recruiter appointment reminder. Reply STOP.", 2),
+        ("Recruiter here, claim your prize! Apply now.", 4),
+    ] {
+        assert_eq!(text(msg, json!([]), json!({}))["category"], cat, "{msg}");
+    }
+}
+
+#[test]
+fn mms_text_obeys_rules_in_preview_and_history() {
+    let rows = json!([
+        ["3125550182", "Now hiring! Apply today", 0, 0, "MMS"],
+        ["Private", "Your interview is tomorrow", 0, 0, "MMS"]
+    ]);
+    let mut req = json!({"op":"audit","rows":rows,"filters":{}});
+    let audit = run(&req).unwrap();
+    assert_eq!(audit["counts"], json!([0, 1, 1, 0, 0]));
+    assert_eq!(audit["recruiting"], 1);
+    assert!(!audit.to_string().contains("Private"));
+    req["op"] = json!("areas");
+    assert_eq!(run(&req).unwrap()[0]["sales"], 1);
+    req["op"] = json!("batch");
+    req["filters"] = json!({});
+    req["rules"] = json!([["Area", "312", 4]]);
+    let batch = run(&req).unwrap();
+    assert_eq!(batch[0]["category"], 4);
+    assert_eq!(batch[0]["contentCategory"], "Promotion");
+    assert_eq!(batch[1]["category"], 2);
+}

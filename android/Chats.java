@@ -25,9 +25,9 @@ public class Chats extends NotificationListenerService {
         Core.io.execute(
             () -> {
               try {
-                if (((org.json.JSONObject) Core.invoke("classify", "message", Core.a(sender, body)))
-                        .getInt("category")
-                    == 4) cancelNotification(sb.getKey());
+                Boolean prior = Smart.replied(this,sender,sb.getPostTime(),-1);
+                if (Smart.classify(Core.a(sender,body),prior,"").getInt("category")==4)
+                  cancelNotification(sb.getKey());
               } catch (Exception e) {
                 Core.error(this, e);
               }

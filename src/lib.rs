@@ -1,5 +1,6 @@
 mod areas;
 mod audit;
+mod intent;
 mod learning;
 mod protocol;
 mod review;
@@ -149,7 +150,7 @@ fn classify(rules: &[Rule], filters: &Filters, m: &V) -> V {
     let mut result = content(rules, filters, &n, &b, raw);
     let initial = result["name"].clone();
     let why = result["reason"].clone();
-    if m[2] == "chat" || m[4].as_str().is_some_and(|x| x != "SMS") {
+    if m[2] == "chat" || m[4].as_str().is_some_and(|x| !matches!(x, "SMS" | "MMS")) {
         return result;
     }
     let Some(code) = area_code(sender) else {
@@ -210,6 +211,12 @@ fn content(rules: &[Rule], filters: &Filters, n: &str, b: &str, raw: &str) -> V 
 }
 fn advice(q: &str) -> &'static str {
     let x = fold(q);
+    if ["recruit", "hiring", "job ad", "job offer", "mms"]
+        .iter()
+        .any(|word| x.contains(word))
+    {
+        return "Settings → Smart filtering reviews intent, checks for prior replies and protects interview updates. Edit recruiting and interview cues in Filter settings. Test → Check latest MMS uses local AI on a downloaded message without saving it. Keep your regular messaging app as the default to download MMS.";
+    }
     if x.contains("area") {
         return "Rules → Area codes starts empty. Enter a three-digit area code. Allow keeps normal filtering, Sales risk flags unmatched texts, and Block routes texts to Junk. Trust a specific sender for an exception. You can pause a rule without removing it.";
     }
@@ -253,7 +260,7 @@ pub fn run(v: &V) -> Result<V, String> {
     {
         return Err("Enter sender and message text".into());
     }
-    if matches!(s(&v["op"]), "batch" | "preview" | "audit")
+    if matches!(s(&v["op"]), "batch" | "preview" | "audit" | "screen_batch")
         && (!v["rows"].is_array() || rows.iter().any(|r| !r[0].is_string() || !r[1].is_string()))
     {
         return Err("Expected rows containing sender and text".into());
@@ -297,7 +304,9 @@ pub fn run(v: &V) -> Result<V, String> {
         "filter_lists" => return Ok(signals::lists()),
         "provider_request" => return review::request(v),
         "provider_answer" => return review::answer(v),
-        "classify" | "batch" | "preview" | "areas" | "audit" => (),
+        "intent_prompt" => return intent::prompt(v),
+        "intent_label" => return Ok(json!(intent::label(s(&v["answer"])))),
+        "screen" | "screen_batch" | "classify" | "batch" | "preview" | "areas" | "audit" => (),
         _ => return Err("Unknown operation".into()),
     }
     let mut rules = v["rules"]
@@ -308,6 +317,30 @@ pub fn run(v: &V) -> Result<V, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let filters = Filters::new(v);
     rules.retain(|rule| filters.active(&rule.kind));
+    if v["op"] == "screen" {
+        if !m[0].is_string() || s(&m[1]).trim().is_empty() {
+            return Err("Missing message".into());
+        }
+        return Ok(intent::screen(m, &rules, &filters, v));
+    }
+    if v["op"] == "screen_batch" {
+        return Ok(V::Array(
+            rows.iter()
+                .map(|m| {
+                    if matches!(s(&m[4]), "SMS" | "MMS") && !m[9].is_null() {
+                        intent::screen(
+                            m,
+                            &rules,
+                            &filters,
+                            &json!({"replied":m[9]==1,"intent":m[10]}),
+                        )
+                    } else {
+                        classify(&rules, &filters, m)
+                    }
+                })
+                .collect(),
+        ));
+    }
     if v["op"] == "audit" {
         return audit::summary(rows, rules, &filters, s(&v["keywords"]));
     }

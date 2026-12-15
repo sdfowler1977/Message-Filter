@@ -30,6 +30,26 @@ pub(super) fn samples(request: &V) -> Result<V, String> {
             "Unknown",
             "Claim your prize at https://example.invalid",
         ),
+        (
+            "Recruiting",
+            "Staffing agency",
+            "We're hiring for delivery routes. Paid training and benefits package. Apply today!",
+        ),
+        (
+            "Interview",
+            "Recruiter",
+            "Your interview is confirmed for Tuesday. Reply STOP to opt out.",
+        ),
+        (
+            "No keyword",
+            "Warehouse team",
+            "Seeking warehouse drivers in your neighborhood. Flexible shifts and weekly pay. Start this month.",
+        ),
+        (
+            "Follow-up",
+            "Hiring manager",
+            "We reviewed the resume you submitted for the position. Would Friday work for the next round?",
+        ),
     ] {
         let sms = run(
             &json!({"op":"classify","rules":request["rules"],"filters":request["filters"],

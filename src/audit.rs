@@ -9,6 +9,7 @@ pub(super) fn summary(
 ) -> Result<V, String> {
     let mut counts = [0usize; 5];
     let mut opt_out = [0usize; 5];
+    let mut recruiting = 0;
     let mut matched = 0;
     let mut keyword_junk = 0;
     let mut lead_junk = 0;
@@ -25,6 +26,9 @@ pub(super) fn summary(
         let current = classify(&rules[..original], filters, row);
         let category = current["category"].as_u64().ok_or("Missing category")? as usize;
         counts[category] += 1;
+        if current["recruiting"] == true {
+            recruiting += 1;
+        }
         let body = fold(super::s(&row[1]));
         let words = signals::words(&body);
         let stop = filters.contains("optOut", &body, &words);
@@ -51,7 +55,7 @@ pub(super) fn summary(
     Ok(
         json!({"total":rows.len(),"counts":counts,"optOut":opt_out,"matched":matched,
         "existingJunk":existing_junk,"keywordJunk":keyword_junk,"leadJunk":lead_junk,
-        "keywordsEnabled":filters.active("Keyword")}),
+        "recruiting":recruiting,"keywordsEnabled":filters.active("Keyword")}),
     )
 }
 

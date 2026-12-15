@@ -126,7 +126,7 @@ fn proposals_are_literal_and_cannot_apply_rules() {
 #[test]
 fn phone_samples_reflect_actual_rules_and_attack_setting() {
     let samples = run(&json!({"op":"samples","rules":[["Lead","healthcare",4],["Keyword","tree trimming",4]],"attack":true})).unwrap();
-    let expected = [4, 2, 4, 3, 0, 4];
+    let expected = [4, 2, 4, 3, 0, 4, 1, 2, 0, 0];
     assert_eq!(samples.as_array().unwrap().len(), expected.len());
     for (sample, category) in samples.as_array().unwrap().iter().zip(expected) {
         assert_eq!(sample["sms"]["category"], category);

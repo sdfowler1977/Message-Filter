@@ -66,6 +66,9 @@ pub(super) fn prompt(v: &V) -> V {
             or Block (Junk). No area is blocked by default. Trust overrides area blocking. Rules include Sender, \
             Keyword (optional sales or opt-out context), editable signal lists in Filter settings, \
             Phrase, regex Pattern and learned corrections. Under attack tightens filtering. \
+            Smart filtering checks intent locally and can review unread messages with AICore when the app is visible. \
+            Test lets you check the latest SMS or MMS text privately. Settings > Smart filtering can monitor new \
+            MMS text downloaded by the default app. Attachments and RCS are not processed. \
             Hub includes selected chat notifications. Data offers history import, CSV and encrypted backup.\n");
     } else {
         prompt.push_str(&format!(

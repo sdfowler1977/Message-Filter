@@ -13,7 +13,11 @@ struct Group {
 pub(crate) fn summarize(rows: &[V], rules: &[Rule], filters: &Filters) -> V {
     let mut counts: BTreeMap<String, Group> = BTreeMap::new();
     for row in rows {
-        if row[2] == "chat" || row[4].as_str().is_some_and(|source| source != "SMS") {
+        if row[2] == "chat"
+            || row[4]
+                .as_str()
+                .is_some_and(|source| !matches!(source, "SMS" | "MMS"))
+        {
             continue;
         }
         let sender = s(&row[0]);

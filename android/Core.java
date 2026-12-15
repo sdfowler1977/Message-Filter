@@ -35,6 +35,8 @@ class Core {
             + " INTEGER,stamp INTEGER,source TEXT,reason TEXT,seen INTEGER DEFAULT 0,archived"
             + " INTEGER DEFAULT 0,UNIQUE(sender,body,stamp,source))");
     db.execSQL("CREATE INDEX IF NOT EXISTS dates ON messages(stamp DESC)");
+    db.execSQL("CREATE TABLE IF NOT EXISTS decisions(message_id INTEGER PRIMARY KEY,"
+        + " past INTEGER,intent TEXT,pending INTEGER)");
     db.execSQL(
         "CREATE TABLE IF NOT EXISTS rules(id INTEGER PRIMARY KEY,kind TEXT,value TEXT,category"
             + " INTEGER,UNIQUE(kind,value))");
@@ -112,6 +114,7 @@ class Core {
   static Object invoke(String op, Object... fields) throws Exception {
     JSONObject req = j(fields).put("op", op);
     if (op.equals("areas") || op.equals("classify") || op.equals("batch")
+        || op.equals("screen") || op.equals("screen_batch")
         || op.equals("preview") || op.equals("samples") || op.equals("audit"))
       req.put("rules", rules()).put("filters", filters()).put("attack", on("attack"));
     JSONObject r = new JSONObject(call(req.toString()));
@@ -182,10 +185,11 @@ class Core {
     if (body == null || body.isEmpty()) return;
     if (sender == null) sender = "Unknown";
     JSONObject d;
+    boolean sms = src.equals("SMS");
+    Boolean prior = sms ? Smart.replied(c, sender, stamp, -1) : null;
     try {
-      d =
-          (JSONObject)
-              invoke("classify", "message", a(sender, body, src.equals("SMS") ? "sms" : "chat"));
+      d = sms ? Smart.classify(a(sender, body, "sms"), prior, "")
+          : (JSONObject) invoke("classify", "message", a(sender, body, "chat"));
     } catch (Exception e) {
       error(c, e);
       d = j("category", 0, "reason", "Unclassified · see Diagnostics");
@@ -216,6 +220,10 @@ class Core {
       } catch (Exception unavailable) {
         error(c, unavailable);
       }
+    }
+    if (sms) {
+      Smart.remember(id, prior, d);
+      Smart.drain(c);
     }
     refresh(c);
     if (!notify || !p.getBoolean("alert" + cat, cat != 4 && cat != 1)) return;
@@ -303,10 +311,11 @@ class Core {
             query(
                 "SELECT "
                     + cols
-                    + " FROM messages WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",
+                    + ",past,intent FROM messages LEFT JOIN decisions ON message_id=id"
+                    + " WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",
                 "" + last);
         if (rows.length() == 0) break;
-        JSONArray results = (JSONArray) invoke("batch", "rows", rows);
+        JSONArray results = (JSONArray) invoke("screen_batch", "rows", rows);
         for (int i = 0; i < rows.length(); i++) {
           JSONArray m = rows.getJSONArray(i);
           last = m.getLong(8);

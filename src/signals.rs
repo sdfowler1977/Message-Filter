@@ -7,6 +7,10 @@ use std::collections::BTreeMap;
 const LISTS: &[(&str, &str, &str)] = &[
     ("optOut", "Opt-out wording", "reply stop|reply to stop|text stop|send stop|stop to end|stop to opt out|stop to unsubscribe|unsubscribe|opt out|optout"),
     ("offers", "Sales wording", "% off|sale ends|discount|promo|coupon|shop now|exclusive offer|special offer|save $|buy one|flash sale|free estimate|free quote|new customers|limited offer|exclusive leads|buy leads|get a quote"),
+    ("jobs", "Recruiting language", "hiring|recruiter|recruiters|recruiting|recruitment|staffing agency|talent acquisition|looking to hire|looking for candidates|job offer|job opening|job openings|job opportunity|job opportunities|remote job|career opportunity|open positions|open position|positions available|job vacancy|work from home|part time position|full time position"),
+    ("outreach", "Recruiting invitations", "apply|apply here|send your resume|your resume|your profile|are you interested|if interested|if you are interested|would you be interested|would you like|open to work|learn more|send you details|send you more|contact us|join our team|sign on bonus|starting pay|paid daily|weekly pay|reply yes|reply y|text yes|whatsapp|telegram"),
+    ("jobUpdates", "Interview and application updates", "your interview|interview confirmed|interview scheduled|interview reminder|interview has been|interview is|interview time|reschedule your interview|thank you for applying|thanks for applying|application status|application received|we received your application|your application for|application has been|following up on your application"),
+    ("jobOverlap", "Ambiguous words in job ads", "paid|package|delivery"),
     ("codes", "Access codes", "verification code|one time|security code|otp|passcode|authentication code|login code|do not share|sign in code|code is"),
     ("bank", "Banking and payments", "debited|credited|transaction|purchase of|payment of|payment received|paid|transfer of|balance is|withdrawal|deposited|charged|payment successful|receipt for|spent|card ending|bank alert|account balance|direct deposit|debit card|fraud alert|account alert|unusual activity"),
     ("service", "Appointments and updates", "appointment|reminder|delivery|shipped|tracking|delivered|order #|order is|alert:|scheduled|arriving|confirmation|package|reservation|prescription|test results|refill ready|visit summary|your visit|lab results|security alert"),
@@ -53,7 +57,7 @@ enum Cue {
 
 pub(super) struct Filters {
     cues: BTreeMap<&'static str, Vec<Cue>>,
-    options: V,
+    pub(super) options: V,
     attack: bool,
 }
 
@@ -114,6 +118,25 @@ impl Filters {
         })
     }
 
+    // In a recruiting pitch, ignore only ambiguous single cues. A second, specific
+    // signal such as "card ending" still protects a real account alert.
+    fn specific(&self, group: &str, body: &str, normalized: &str) -> bool {
+        self.cues.get(group).is_some_and(|list| {
+            list.iter().any(|cue| {
+                let term = match cue {
+                    Cue::Words(t) if whole(normalized, t) => t,
+                    Cue::Literal(t) if body.contains(t) => t,
+                    _ => return false,
+                };
+                !self.cues.get("jobOverlap").is_some_and(|ignore| {
+                    ignore.iter().any(|item| match item {
+                        Cue::Words(t) | Cue::Literal(t) => t == term,
+                    })
+                })
+            })
+        })
+    }
+
     pub(super) fn decide(&self, rules: &[Rule], body: &str) -> V {
         let normalized = words(body);
         let has = |group: &str| self.contains(group, body, &normalized);
@@ -126,20 +149,31 @@ impl Filters {
             || (urgent && (link || request))
             || (link && request && has("identity"))
         {
-            return decision(4, "Suspicious request or reward", false);
+            return decision(4, "Suspicious request or reward", true);
         }
 
+        let opt_out = has("optOut");
+        let recruiting = self.options["recruiting"] != false;
+        let pitch = recruiting && has("jobs") && (has("outreach") || opt_out);
+        let alert = |key| {
+            if pitch {
+                self.specific(key, body, &normalized)
+            } else {
+                has(key)
+            }
+        };
         let protected = if has("codes") {
             Some((2, "Access code"))
-        } else if has("bank") {
+        } else if alert("bank") {
             Some((3, "Account activity"))
-        } else if has("service") {
+        } else if recruiting && has("jobUpdates") {
+            Some((2, "Interview or application update"))
+        } else if alert("service") {
             Some((2, "Service update"))
         } else {
             None
         };
         let offer = has("offers");
-        let opt_out = has("optOut");
         let keyword = rules.iter().rev().find(|r| {
             (r.kind == "Keyword" || (r.kind == "Lead" && (offer || opt_out)))
                 && whole(&normalized, &r.text)
@@ -153,7 +187,15 @@ impl Filters {
                 } else {
                     why.to_string()
                 };
-                return decision(category, &reason, false);
+                let mut result = decision(category, &reason, false);
+                // Ambiguous pay and delivery terms alone can describe an ad.
+                result["protected"] = json!(
+                    has("codes")
+                        || (recruiting && has("jobUpdates"))
+                        || self.specific("bank", body, &normalized)
+                        || self.specific("service", body, &normalized)
+                );
+                return result;
             }
         }
         if let Some(r) = keyword {
@@ -162,10 +204,17 @@ impl Filters {
                 ("Lead", false) => " + opt-out wording",
                 _ => "",
             };
-            return decision(r.cat, &format!("Keyword · {}{reason}", r.text), true);
+            let mut result = decision(r.cat, &format!("Keyword · {}{reason}", r.text), true);
+            result["keyword"] = json!(true);
+            return result;
         }
         if self.attack && (link || lure || urgent || request) {
-            return decision(4, "Under attack · elevated risk", false);
+            return decision(4, "Under attack · elevated risk", true);
+        }
+        if pitch {
+            let mut result = decision(1, "Recruiting pitch", false);
+            result["recruiting"] = json!(true);
+            return result;
         }
         if offer && opt_out {
             return decision(

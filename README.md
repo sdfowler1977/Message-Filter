@@ -1,19 +1,37 @@
 # Spam Denied
 
-[Install Spam Denied 1.4.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.5.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
 
-Spam Denied is an Android SMS inbox with optional chat notification indexing. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
+Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
-**Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run filter**. No area codes or personal keywords are preselected.
+**Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run rules** or **Check with local AI**. No area codes or personal keywords are preselected.
 
 **Try it on this phone.** Open **Test → Test recent SMS**. Choose the number of incoming SMS to check (1–200, initially 50). Enter optional keywords separated by commas, then tap **Run local test**. This reads the system SMS inbox and runs your current rules locally. The test leaves messages and read status untouched. No SMS is imported or sent to a model.
 
 The report counts each message once. It also counts texts with recognized opt-out wording and shows how many of those were classified as notifications, transactions or junk. With keywords entered, compare the additional messages that would go to Junk using any of your keywords alone or requiring sales or opt-out wording too. Existing rules and protections apply. The totals describe the filter’s decisions. You decide which texts are unwanted. The test never saves a rule.
 
+## Smart filtering
+
+**Test → Check latest MMS** or **Check latest SMS** runs a read-only preview on the newest message of that type. Only the text and a prior-reply indicator are used for local AI. A message without readable inline text cannot be previewed. Use **Test → No keyword → Check with local AI** and compare with **Follow-up** to see how the models handle a pitch and a reply.
+
+**Settings → Smart filtering** controls the offline classifier, reply history, foreground AICore review and automatic movement to Junk. Built-in checks must be enabled. New messages follow this process.
+
+1. Apply explicit trust, sender and area decisions, learned corrections and strong fraud or alert protections. Recruiting language combined with an invitation or opt-out is a signal. A word like “paid” in a pitch may describe work. A separate account alert still gets protection.
+2. A small Rust nearest-neighbor classifier runs on receipt and works offline. It uses word pairs and character fragments weighted by inverse document frequency. It compares messages with synthetic examples and recent corrections. It can identify likely pitches without a matching keyword. This is a small initial model with no measured population-wide accuracy.
+3. A previous outgoing message is supporting evidence of a conversation. The app looks for an earlier response to the address or in the thread. It excludes common standalone SMS opt-outs where available. Applications submitted on websites are invisible to this app. A plausible follow-up can stay visible even without a prior text.
+4. Eligible unread, unarchived messages can receive a second check from AICore while the app is visible. [Android’s ML Kit guidance](https://developers.google.com/ml-kit/genai/#background_usage) explains background limits. Only a recognized intent label can influence the result. The app keeps the local decision if the device model is unavailable. Automated screening never submits data to a provider.
+5. Agreement between models, or a pitch supported by other evidence, can move a message to recoverable Junk. A previous conversation, a specific response or conflicting evidence can keep it visible. Explicit personal overrides still apply. Use **Correct category** to train from mistakes.
+
+### MMS text
+
+Keep an MMS-capable messaging app as the default. **Settings → Smart filtering → Monitor new MMS text** opts into saving filtered copies of incoming plain text downloaded after activation. The app schedules a [content-triggered Android job](https://developer.android.com/reference/android/app/job/JobInfo.Builder#addTriggerContentUri(android.app.job.JobInfo.TriggerContentUri)) and checks for changes again on opening. The boot receiver re-registers monitoring when enabled. The system can delay background jobs. Stopping monitoring keeps existing copies. This preference is device-specific.
+
+Monitoring leaves system messages, attachments and the default app's alerts untouched. Optional notification dismissal is a separate setting and happens after posting. Carrier downloads, RCS and attachment processing are unsupported. The bulk SMS preview and history import use rules only.
+
 ## Managing unwanted messages
 
 - **Rules → Add keyword** matches whole words or phrases, ignoring case and punctuation. Pick a category. For a broad topic, enable **Require sales or opt-out wording**. Preview the change and save for future messages or reclassify the existing inbox. Tap an existing rule to edit it. Its switch pauses or resumes it.
-- **Rules → Area codes** controls SMS only. Enter a North American area code. **Allow** keeps normal filtering. **Sales risk** moves unmatched ordinary texts to Promotion. **Block** routes texts to Junk and shows the content verdict. Exact trusted numbers are exceptions. Area rules do not cover chat names, short codes or numbers outside +1.
+- **Rules → Area codes** covers phone numbers on incoming SMS and monitored MMS. Enter a North American area code. **Allow** keeps normal filtering. **Sales risk** moves unmatched ordinary texts to Promotion. **Block** routes texts to Junk and shows the content verdict. Exact trusted numbers are exceptions. Area rules do not cover chat names, short codes or numbers outside +1.
 - **Rules → Filter settings** controls area rules, keywords, learned corrections, automatic checks and alert protection. Open a detection list to edit its terms or pause it. An empty list matches nothing. **Load original terms** loads the initial wording into the editor. Save to apply it.
 - **Rules → Other rule** supports exact trusted senders, sender overrides, literal substring phrases and regular expressions. These advanced rules and exact learned corrections take precedence over contextual keyword protection. Use the keyword editor for broad business topics.
 - **Settings → Message access** enables incoming SMS and alerts. History import and notification access are optional. Use your existing messaging app for MMS attachments and RCS. The test package `local.filter.test` updates the earlier test build in place and remains separate from the original `local.filter` package.
@@ -38,7 +56,7 @@ Choose **Settings → Models**. AICore availability and the reported model name 
 
 Save the exact model ID and your own API key to select the preferred provider. OpenAI supports Responses and Chat Completions. Anthropic uses Messages. Each preview shows the destination, model and exact prompt. Close the preview to stay local. **Send to** is the only provider submission path. Message text can contain sensitive data even when the sender field is omitted.
 
-Incoming SMS and selected chat notifications use the Rust filter and locally learned corrections. Automatic review on opening a message uses only AICore. Model replies are advisory. The app checks the proposed phrase against the message and compares the category with the content decision before area rules. You can review or edit a proposed rule and preview the effect on history. A disagreement leaves the decision to you.
+The optional explanation when opening a message uses AICore. Replies in the assistant are advisory. Smart filtering runs separately. The app checks the proposed phrase against the message and compares the category with the content decision before area rules. You can review or edit a proposed rule and preview the effect on history. A disagreement leaves the decision to you.
 
 ## Build a test APK on Windows
 
@@ -69,6 +87,7 @@ The Rust command-line program accepts one JSON request per line through `cargo r
     {"op":"classify","message":["Marketplace","Healthcare. Reply STOP"],"rules":[["Lead","healthcare",4]]}
     {"op":"batch","rows":[["Store","Flash sale. Reply STOP"],["Bank","Payment received. Reply STOP"]],"filters":{"junkOffers":true}}
     {"op":"filter_lists"}
+    {"op":"screen","message":["Supplier","Thanks for the details you sent. Are you free tomorrow?"],"replied":true,"intent":"REPLY"}
     {"op":"audit","rows":[["Clinic","Healthcare appointment. Reply STOP"],["Agency","Healthcare. Text STOP"]],"keywords":"healthcare"}
 
 ## Area history and recovery

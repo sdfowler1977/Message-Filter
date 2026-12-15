@@ -301,6 +301,9 @@ public class Panel extends Activity {
   public void onResume() {
     super.onResume();
     active = true;
+    Smart.visible = true;
+    MmsText.resume(this);
+    Smart.drain(this);
     IntentFilter f = new IntentFilter("local.filter.UPDATE");
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
     else registerReceiver(receiver, f);
@@ -309,6 +312,7 @@ public class Panel extends Activity {
 
   public void onPause() {
     active = false;
+    Smart.visible = false;
     unregisterReceiver(receiver);
     super.onPause();
   }
@@ -555,8 +559,8 @@ public class Panel extends Activity {
     List<String> args = new ArrayList<>();
     if (page.equals("Junk")) where += " AND category=4";
     else if (page.equals("Inbox")) where += " AND category!=4";
-    if (!on("hub") || get("source").equals("SMS")) where += " AND source IN ('SMS','Sent')";
-    else if (get("source").equals("Chats")) where += " AND source NOT IN ('SMS','Sent')";
+    if (!on("hub") || get("source").equals("SMS")) where += " AND source IN ('SMS','MMS','Sent')";
+    else if (get("source").equals("Chats")) where += " AND source NOT IN ('SMS','MMS','Sent')";
     if (!filter.isEmpty()) {
       if (filter.equals("Unread")) where += " AND seen=0";
       else where += " AND category=" + Arrays.asList(cats).indexOf(filter);
@@ -730,8 +734,15 @@ public class Panel extends Activity {
     add(l, msg);
     item(
         l,
-        "Open conversation",
+        src.equals("MMS") ? "Open messaging app" : "Open conversation",
         () -> {
+          if (src.equals("MMS")) {
+            String name = Telephony.Sms.getDefaultSmsPackage(this);
+            Intent launch = name == null ? null : getPackageManager().getLaunchIntentForPackage(name);
+            if (launch == null || Delivery.primary(this)) throw new Exception("Use your MMS messaging app");
+            startActivity(launch);
+            return;
+          }
           if ((src.equals("SMS") || src.equals("Sent")) && Delivery.primary(this)) {
             compose(sender, "");
             return;
@@ -840,7 +851,7 @@ public class Panel extends Activity {
         () -> {
           JSONArray rows =
               query(
-                  "SELECT sender,body FROM messages WHERE source='SMS' ORDER BY stamp DESC LIMIT"
+                  "SELECT sender,body FROM messages WHERE source IN ('SMS','MMS') ORDER BY stamp DESC LIMIT"
                       + " 1500");
           JSONArray result = (JSONArray) invoke("areas", "rows", rows);
           runOnUiThread(
@@ -907,7 +918,7 @@ public class Panel extends Activity {
   void areas() throws Exception {
     LinearLayout l = sheet();
     Dialog dialog = popup("Area codes", l);
-    filterSwitch(l, "areas", "Use area rules for SMS", true);
+    filterSwitch(l, "areas", "Use area rules for SMS and MMS", true);
     add(l, label("Enter any North American area code. Allow keeps content filtering. Sales risk"
         + " moves unmatched texts to Promotion. Block sends texts to Junk. Trusted senders are exempt.",
         14, SOFT));
@@ -999,15 +1010,82 @@ public class Panel extends Activity {
     add(l, sw);
   }
 
+  void smartPanel() throws Exception {
+    LinearLayout l = sheet();
+    Dialog dialog = popup("Smart filtering", l);
+    filterSwitch(l, "smart", "Classify intent on this phone", true);
+    filterSwitch(l, "conversation", "Consider my earlier replies", true);
+    filterSwitch(l, "deviceIntent", "Review with AICore when open", true);
+    filterSwitch(l, "smartJunk", "Move likely unsolicited messages to Junk", true);
+    add(l, label("The local model checks new messages on arrival. When you open this app, AICore"
+        + " can review unread messages. Prior replies and application updates help keep responses visible."
+        + " Automatic checks never use a cloud provider.", 14, SOFT));
+    if (!filters().optBoolean("automatic",true))
+      add(l,label("Built-in checks are paused in Filter settings.",14,AQUA));
+    add(l, label("MMS text", 17, AQUA));
+    boolean enabled = MmsText.enabled(this);
+    add(l, label("Keep your current messaging app as default. Monitoring saves a local copy of new"
+        + " MMS text after download. It leaves the original, attachments and other apps’ alerts alone."
+        + " Monitoring starts with new messages. It does not import old MMS.", 14, SOFT));
+    item(l, enabled ? "Stop monitoring MMS text" : "Monitor new MMS text", () -> {
+      if (!enabled && !granted("READ_SMS")) {
+        requestPermissions(new String[]{"android.permission.READ_SMS"},14);
+        toast("After granting access, tap Monitor new MMS text again.");
+        return;
+      }
+      io.execute(() -> {
+        try {
+          MmsText.set(this,!enabled);
+          runOnUiThread(() -> {
+            if (dialog.isShowing()) { dialog.dismiss(); safe(this::smartPanel); }
+          });
+        } catch (Exception e) {
+          runOnUiThread(() -> toast("Could not change MMS monitoring. Check SMS access."));
+        }
+      });
+    });
+    item(l, "Check latest MMS", () -> checkIntent(true,null));
+    item(l, "Check latest SMS", () -> checkIntent(false,null));
+  }
+
+  void checkIntent(boolean mms, JSONArray sample) {
+    if (sample == null && !granted("READ_SMS")) {
+      requestPermissions(new String[]{"android.permission.READ_SMS"},14);
+      toast("After granting access, run the check again.");
+      return;
+    }
+    LinearLayout l = sheet();
+    Dialog dialog = popup("Local AI check",l);
+    String title = sample != null ? "Sample" : mms ? "Latest MMS text" : "Latest SMS";
+    add(l,label(title + " · Read-only. No import, messages sent or read-status changes.",14,SOFT));
+    TextView output = label("Checking on this phone…",16,AQUA);
+    add(l,output);
+    models.execute(() -> {
+      String result;
+      try {
+        JSONArray row = sample == null ? MmsText.latest(this,mms) : sample;
+        result = row == null ? "No readable text in the latest message." : Smart.preview(this,row);
+      } catch (Exception e) {
+        result = "Unable to check this message. Check SMS access and retry. (" + e.getClass().getSimpleName() + ")";
+      }
+      String report = result;
+      runOnUiThread(() -> {
+        if (dialog.isShowing() && !isDestroyed()) output.setText(report);
+      });
+    });
+  }
+
   void filterSettings() throws Exception {
     LinearLayout l = sheet();
     Dialog d = popup("Filter settings", l);
     filterSwitch(l, "keywords", "Use my keywords", true);
-    filterSwitch(l, "areas", "Use area rules for SMS", true);
+    filterSwitch(l, "areas", "Use area rules for SMS and MMS", true);
     filterSwitch(l, "learning", "Use learned corrections", true);
     add(l, label("Automatic filtering", 16, AQUA));
     filterSwitch(l, "automatic", "Use built-in message checks", true);
     filterSwitch(l, "protect", "Protect codes, payments and reminders", true);
+    filterSwitch(l, "recruiting", "Use recruiting and interview cues", true);
+    item(l, "Smart filtering", this::smartPanel);
     filterSwitch(l, "junkOffers", "Send sales with opt-out wording to Junk", false);
     add(l, label("Opt-out wording alone keeps the normal result. Sales with opt-out wording go"
         + " to Promotion unless you switch on Junk. Protection applies to keywords, not an explicit"
@@ -1071,6 +1149,7 @@ public class Panel extends Activity {
     weight(more, button("Other rule", false, () -> editor(a("Phrase", "", 4))));
     weight(more, button("Filter settings", false, this::filterSettings));
     add(body, more);
+    item(body, "Smart filtering", this::smartPanel);
     JSONArray rs = query("SELECT kind,value,category,id,enabled FROM rules WHERE kind!='Area' AND "
         + MESSAGE_RULES + " ORDER BY id DESC");
     ScrollView scroll = new ScrollView(this);
@@ -1245,7 +1324,7 @@ public class Panel extends Activity {
   void recentTest() {
     LinearLayout l = sheet();
     Dialog d = popup("Recent SMS", l);
-    add(l, label("Check incoming SMS on this phone. Nothing gets imported, marked read or sent to AI.",
+    add(l, label("Rules only. Use Check latest SMS for an AI decision. Nothing gets imported or marked read.",
         14, SOFT));
     LinearLayout size = box(true);
     weight(size, label("Latest SMS (1–200)", 14, INK));
@@ -1304,6 +1383,10 @@ public class Panel extends Activity {
     EditText sender = field("Sender", ""), message = field("Message to test", "");
     TextView answer = label("", 16, AQUA);
     add(l, label("Try your current rules. Samples stay out of your inbox.", 14, SOFT));
+    LinearLayout latest = box(true);
+    weight(latest, button("Check latest SMS", false, () -> checkIntent(false, null)));
+    weight(latest, button("Check latest MMS", false, () -> checkIntent(true, null)));
+    add(l, latest);
     item(l, "Test recent SMS", this::recentTest);
     JSONArray samples = (JSONArray) invoke("samples");
     LinearLayout row = null;
@@ -1328,11 +1411,17 @@ public class Panel extends Activity {
     message.addTextChangedListener(reset);
     add(l, sender);
     add(l, message);
-    add(l, button("Run filter", true, () -> {
+    LinearLayout run = box(true);
+    weight(run, button("Run rules", false, () -> {
       String number = sender.getText().toString().trim(), body = message.getText().toString();
       if (body.trim().isEmpty()) throw new Exception("Enter a message to test");
       showTest(answer, (JSONObject) invoke("classify", "message", a(number, body)));
     }));
+    weight(run, button("Check with local AI", true, () -> {
+      if (message.getText().toString().trim().isEmpty()) throw new Exception("Choose a sample or enter text");
+      checkIntent(false, a(sender.getText().toString(), message.getText().toString()));
+    }));
+    add(l, run);
     add(l, answer);
     item(l, "Ask about this sample", () -> {
       if (message.getText().toString().trim().isEmpty()) throw new Exception("Enter a sample message");
@@ -1342,7 +1431,7 @@ public class Panel extends Activity {
   }
 
   void showTest(TextView answer, JSONObject sms) throws Exception {
-    answer.setText(sms.getString("name") + "\n" + sms.getString("reason"));
+    answer.setText("Rules · " + sms.getString("name") + "\n" + sms.getString("reason"));
   }
 
   void stats() throws Exception {
@@ -1438,6 +1527,7 @@ public class Panel extends Activity {
                     .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
         });
     item(l, "Area codes", this::areas);
+    item(l, "Smart filtering", this::smartPanel);
     item(l, "History & backup", this::data);
     item(l, "Chat apps & duplicate alerts", this::chats);
     item(l, "Models", this::modelsPanel);
@@ -1458,6 +1548,7 @@ public class Panel extends Activity {
             SOFT));
     item(l, "Area codes", this::areas);
     item(l, "Filter settings", this::filterSettings);
+    item(l, "Smart filtering", this::smartPanel);
     item(l, "Message access", this::setup);
     item(l, "Default SMS app", this::smsRole);
     item(l, "Chat apps & duplicate alerts", this::chats);
@@ -1630,7 +1721,9 @@ public class Panel extends Activity {
             if (!d.isShowing()) return;
             info.setText(
                 "Message filtering  ·  "
-                    + (on("auto") ? "Device assisted" : "Local rules")
+                    + (Smart.allowed("smart") ? "Local model" : "Local rules")
+                    + "\nAICore intent review    " + Smart.allowed("deviceIntent")
+                    + "\nMMS text monitoring    " + MmsText.enabled(Panel.this)
                     + "\n"
                     + p.getAll().size()
                     + " settings  ·  "
@@ -1688,7 +1781,8 @@ public class Panel extends Activity {
                   }
                 });
           });
-    toggle(l, "auto", "Device review on message open", false);
+    item(l, "Smart filtering", this::smartPanel);
+    toggle(l, "auto", "Explain message when opened", false);
     l.addView(label("How to answer questions", 16, AQUA));
     String[] labels = {"Device first", "Second opinion", "Local only"};
     String[] modes = {"first", "together", "local"};

@@ -75,14 +75,18 @@ final class Models {
   }
 
   static synchronized String local(Context c, String prompt) throws Exception {
+    return local(c, prompt, 512);
+  }
+
+  static synchronized String local(Context c, String prompt, int tokens) throws Exception {
     String ready = status(c, false);
     if (!ready.equals("Device model ready")) throw new IOException(ready);
     Content.Builder text = new Content.Builder().role(Content.Role.USER);
     text.text(prompt);
     GenerateContentRequest.Builder b =
         new GenerateContentRequest.Builder(Collections.singletonList(text.build()));
-    b.setMaxOutputTokens(512);
-    b.setTemperature(0.2f);
+    b.setMaxOutputTokens(tokens);
+    b.setTemperature(tokens == 16 ? 0.0f : 0.2f);
     GenerateContentResponse response =
         client(c).generateContent(b.build()).get(100, TimeUnit.SECONDS);
     if (response.getCandidates().isEmpty()) throw new IOException("No local answer");
