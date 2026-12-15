@@ -59,6 +59,19 @@ class Core {
         db.endTransaction();
       }
     }
+    if (db.getVersion() < 3) {
+      db.beginTransaction();
+      try {
+        db.execSQL("ALTER TABLE decisions ADD COLUMN due INTEGER DEFAULT 0");
+        db.execSQL("ALTER TABLE decisions ADD COLUMN tries INTEGER DEFAULT 0");
+        db.execSQL("ALTER TABLE decisions ADD COLUMN detail TEXT DEFAULT ''");
+        db.execSQL("ALTER TABLE decisions ADD COLUMN peer TEXT DEFAULT ''");
+        db.execSQL("ALTER TABLE decisions ADD COLUMN route TEXT DEFAULT ''");
+        db.execSQL("CREATE INDEX IF NOT EXISTS queued ON decisions(pending,due)");
+        db.setVersion(3);
+        db.setTransactionSuccessful();
+      } finally {db.endTransaction();}
+    }
   }
 
   static String get(String key) {
@@ -198,15 +211,14 @@ class Core {
     boolean hold = deliver && cat == 4 && on("localJunk");
     long id;
     try {
-      if (deliver) db.beginTransaction();
+      db.beginTransaction();
       try {
         id = insert(sender, body, stamp, src, d, 0, cat == 4 && on("archive") ? 1 : 0);
-        if (deliver) {
-          if (id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
-          db.setTransactionSuccessful();
-        }
+        if (sms) Smart.remember(id, prior, d);
+        if (deliver && id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
+        db.setTransactionSuccessful();
       } finally {
-        if (deliver) db.endTransaction();
+        db.endTransaction();
       }
     } catch (Exception failure) {
       if (deliver) Delivery.incoming(c, sender, body, stamp, sub);
@@ -221,10 +233,7 @@ class Core {
         error(c, unavailable);
       }
     }
-    if (sms) {
-      Smart.remember(id, prior, d);
-      Smart.drain(c);
-    }
+    if (sms && d.optBoolean("review")) Smart.drain(c);
     refresh(c);
     if (!notify || !p.getBoolean("alert" + cat, cat != 4 && cat != 1)) return;
     NotificationManager nm = c.getSystemService(NotificationManager.class);
@@ -311,7 +320,7 @@ class Core {
             query(
                 "SELECT "
                     + cols
-                    + ",past,intent FROM messages LEFT JOIN decisions ON message_id=id"
+                    + ",past,intent,peer FROM messages LEFT JOIN decisions ON message_id=id"
                     + " WHERE id>? AND source!='Sent' ORDER BY id LIMIT 256",
                 "" + last);
         if (rows.length() == 0) break;

@@ -1,6 +1,6 @@
 # Spam Denied
 
-[Install Spam Denied 1.5.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
+[Install Spam Denied 1.6.0](distribution/Spam-Denied.apk) · [Device checks](TESTING.md)
 
 Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. The filter runs in Rust on the phone. This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
 
@@ -14,13 +14,29 @@ The report counts each message once. It also counts texts with recognized opt-ou
 
 **Test → Check latest MMS** or **Check latest SMS** runs a read-only preview on the newest message of that type. Only the text and a prior-reply indicator are used for local AI. A message without readable inline text cannot be previewed. Use **Test → No keyword → Check with local AI** and compare with **Follow-up** to see how the models handle a pitch and a reply.
 
-**Settings → Smart filtering** controls the offline classifier, reply history, foreground AICore review and automatic movement to Junk. Built-in checks must be enabled. New messages follow this process.
+**Settings → Smart filtering** controls the offline classifier, reply history, AICore review and automatic movement to Junk. Built-in checks must be enabled. New messages follow this process.
 
 1. Apply explicit trust, sender and area decisions, learned corrections and strong fraud or alert protections. Recruiting language combined with an invitation or opt-out is a signal. A word like “paid” in a pitch may describe work. A separate account alert still gets protection.
 2. A small Rust nearest-neighbor classifier runs on receipt and works offline. It uses word pairs and character fragments weighted by inverse document frequency. It compares messages with synthetic examples and recent corrections. It can identify likely pitches without a matching keyword. This is a small initial model with no measured population-wide accuracy.
 3. A previous outgoing message is supporting evidence of a conversation. The app looks for an earlier response to the address or in the thread. It excludes common standalone SMS opt-outs where available. Applications submitted on websites are invisible to this app. A plausible follow-up can stay visible even without a prior text.
-4. Eligible unread, unarchived messages can receive a second check from AICore while the app is visible. [Android’s ML Kit guidance](https://developers.google.com/ml-kit/genai/#background_usage) explains background limits. Only a recognized intent label can influence the result. The app keeps the local decision if the device model is unavailable. Automated screening never submits data to a provider.
+4. Eligible unread, unarchived messages enter a persistent review queue. A background job requests an intent label and leaves the local result intact on failure. [Android’s ML Kit guidance](https://developers.google.com/ml-kit/genai/#background_usage) explains why AICore can reject a background request even with unrestricted battery use. The optional second model can finish these reviews.
 5. Agreement between models, or a pitch supported by other evidence, can move a message to recoverable Junk. A previous conversation, a specific response or conflicting evidence can keep it visible. Explicit personal overrides still apply. Use **Correct category** to train from mistakes.
+
+### Background & models
+
+Open **Settings → Background & models** to see battery exemption, pending work, latest review and the synthetic test result. The app runs when there is work. On Android 12 and newer it requests [expedited scheduling](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setExpedited(boolean)) for new reviews and falls back to a standard job if unavailable. Android controls job timing. Earlier decisions, manual changes and read or archived messages are protected from delayed updates. A queued check can resume after process restart. AICore error 30 defers the device check until the app is open when a fallback cannot finish it. Other temporary failures back off and respect reported device cooldowns.
+
+Use **Model server** to save a compatible chat endpoint and the case-sensitive alias that your server accepts. You can change the underlying model on the server without editing this connection. The app sends the saved alias each time. HTTP is allowed only for literal private, loopback or Tailscale addresses in this client. Use HTTPS or a trusted encrypted network. A saved key stays encrypted with Android Keystore. The app sends the key only to the configured service and does not follow redirects. Changing a server address requires entering its key again.
+
+| Automatic mode | What happens for future eligible messages |
+| --- | --- |
+| Phone only (initial) | Local classifier and optional AICore only. |
+| Fallback | Ask the selected model when AICore is disabled, unavailable or unsure. |
+| Parallel | Request independent decisions from both models. Conflicting evidence keeps the message visible. |
+
+Enabling server review allows automatic requests for new eligible messages. Each request includes the message text with common links, phone numbers, longer number strings and email addresses masked, plus an indication of prior replies. Remaining words can still identify people. The sender field and conversation history are excluded. Switching to **Phone only**, selecting **Local only** in Models or changing the preferred connection disables the previous routing authorization. No endpoint or key is built into the APK.
+
+The test buttons use a built-in recruiting pitch. Switch on **Use application reply** to try a response to a submitted résumé. **Test both here** runs while the app is visible. Background tests minimize the app and wait at least ten seconds before checking. Tests use the saved connection when selected and leave inbox contents and automatic review preferences untouched.
 
 ### MMS text
 
@@ -42,7 +58,7 @@ With initial settings a recognized opt-out line alone does not move a message in
 
 For example, create a **healthcare** keyword, require sales or opt-out wording and choose **Junk**. Test the synthetic pitch and appointment reminder. Add a separate **tree trimming** keyword if desired. Neither term is installed as a personal rule.
 
-On upgrade, the untouched example pairs from the earlier test build are retired. Personal rules stay in the database. Area codes restored from old backups are imported paused for review, since those backups cannot distinguish old presets from saved choices. New encrypted backups include the rule switches and detection lists. CSV and configuration exports are readable private data. API keys stay on the phone.
+On upgrade, the untouched example pairs from the earlier test build are retired. Personal rules stay in the database. Area codes restored from old backups are imported paused for review, since those backups cannot distinguish old presets from saved choices. New encrypted backups include the rule switches and detection lists. CSV and configuration exports are readable private data. Backups exclude API keys and automatic server authorization.
 
 ## Model review
 
@@ -54,7 +70,7 @@ Choose **Settings → Models**. AICore availability and the reported model name 
 | Second opinion | AICore runs first. The provider preview includes the local answer for comparison. If AICore fails, only the current question and selected text are included with the instructions. |
 | Local only | AICore or the offline guide handles the question. Provider preview and sending are disabled. |
 
-Save the exact model ID and your own API key to select the preferred provider. OpenAI supports Responses and Chat Completions. Anthropic uses Messages. Each preview shows the destination, model and exact prompt. Close the preview to stay local. **Send to** is the only provider submission path. Message text can contain sensitive data even when the sender field is omitted.
+Save the exact model ID and your own API key to select the preferred provider. OpenAI supports Responses and Chat Completions. Anthropic uses Messages. Each preview shows the destination, model and exact prompt. Close the preview to stay local. Tap **Send to** for manual questions. Automatic message review and built-in connection tests use the settings above. Message text can contain sensitive data even when the sender field is omitted.
 
 The optional explanation when opening a message uses AICore. Replies in the assistant are advisory. Smart filtering runs separately. The app checks the proposed phrase against the message and compares the category with the content decision before area rules. You can review or edit a proposed rule and preview the effect on history. A disagreement leaves the decision to you.
 

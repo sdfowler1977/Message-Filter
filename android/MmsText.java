@@ -131,12 +131,16 @@ public final class MmsText extends JobService {
           Boolean prior=Smart.replied(c,row.getString(0),row.getLong(3),row.getLong(5));
           JSONObject result=Smart.classify(row,prior,"");
           if (!enabled(c) || p.getLong("mmsStart",-1)!=start) return;
-          long local=insert(row.getString(0),row.getString(1),row.getLong(3),"MMS",result,
-              row.getInt(6),result.getInt("category")==4 && on("archive")?1:0);
-          if (local>0) {
-            Smart.remember(local,prior,result);
-            saved++;
-          }
+          db.beginTransaction();
+          try {
+            long local=insert(row.getString(0),row.getString(1),row.getLong(3),"MMS",result,
+                row.getInt(6),result.getInt("category")==4 && on("archive")?1:0);
+            if (local>0) {
+              Smart.remember(local,prior,result);
+              saved++;
+            }
+            db.setTransactionSuccessful();
+          } finally {db.endTransaction();}
         }
         last=Math.max(last,id);
       }
@@ -172,6 +176,7 @@ public final class MmsText extends JobService {
   public static final class Restart extends BroadcastReceiver {
     public void onReceive(Context c, Intent intent) {
       init(c);
+      Smart.drain(c);
       if (enabled(c)) {
         schedule(c,false);
         resume(c);

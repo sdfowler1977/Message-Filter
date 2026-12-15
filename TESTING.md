@@ -1,6 +1,14 @@
-# Spam Denied 1.5.0
+# Spam Denied 1.6.0
 
-[Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.4.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 7. The original `local.filter` installation and its data remain separate. SHA-256 is `70580252e06fea16893e0bca28e602515c4929ec22b1d0b0d69b19c5e9012d16`.
+[Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.5.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 8. The original `local.filter` installation and its data remain separate. SHA-256 is `8ef6ccbc95d697b8c260d78321bbb92515e08f005b11b036c8d3744e1a4a8ff7`.
+
+## Check background AI and the configured server
+
+1. Open **Settings → Background & models**. Check the current mode, pending count and battery exemption. **Test AICore in background** minimizes the app. Wait for Android to run the job before reopening it. The status should show the phase at the start and end and an answer or error code.
+2. In **Model server**, save a compatible endpoint, its exact model ID or alias, and a key if required. Use **Test both here** to compare independent answers while the app is open. The test uses a synthetic recruiting pitch and never adds an inbox entry.
+3. Turn on **Use application reply** and repeat. A plausible application follow-up should remain visible. Try **Test fallback in background** and **Test both in background**. The tests can contact the preferred model using the selected sample without enabling automatic server review.
+4. For future eligible messages choose **Fallback** to use the second model after a device failure or uncertain answer. Choose **Parallel** to request both. An unresolved failure appears in the status and can trigger an alert. **Phone only** disables automatic server requests. Previously queued messages cannot acquire a new destination.
+5. To verify an alias across model changes, run one built-in test, change the model behind the same alias on the server, then repeat without editing the phone settings. Check the server's model selection separately. Do this only when interrupting other clients is acceptable.
 
 ## Compare rules with the full decision
 
@@ -41,11 +49,22 @@ A separate keyword for “tree trimming” can move the tree service example to 
 - On a Samsung SM-F766W, upgrading 1.2.0 to 1.3.0 removed the original untouched presets from the area list. Adding a temporary code produced Junk with the original General classification. Pausing it returned General, and removing it left the list empty.
 - On the same phone a temporary healthcare sales keyword produced Junk for the pitch and Notification for the appointment. The tree offer stayed in Promotion, the payment in Transaction and the personal text in General. These are synthetic messages. The examples do not install rules.
 - The signed 1.4.0 APK updated 1.3.0 in place on the same device. The installed APK’s SHA-256 matched the distribution file. Read and receive permissions remained enabled. The recent SMS test returned aggregate counts for a limited sample of incoming SMS and compared temporary keyword rules. Private message data and counts are excluded from this repository.
-- Thirty Rust engine tests and one packager test passed. Coverage includes preview parity, aggregate-only output, custom terms, paused lists, false positives around STOP, context-sensitive leads, protected reminders, area controls, batch and history consistency, learned rules, AICore routing and provider formats.
+- All 36 Rust engine tests and the packager test passed for 1.6.0. Coverage includes preview parity, aggregate-only output, custom terms, paused lists, false positives around STOP, context-sensitive leads, protected reminders, area controls, batch and history consistency, learned rules, AICore routing and provider formats.
 - The earlier 1.2.0 device test confirmed AICore inference using `nano-v4-fast` and a local preview of a second opinion. The 1.3.0 device pass focused on filtering and settings.
 
 - The 1.5.0 test build ran local AICore inference on the SM-F766W. Read-only checks included a downloaded MMS and synthetic examples of a pitch, interview and application follow-up. The tests demonstrate routing on those examples. They do not establish a general accuracy rate.
 - Additional Rust tests exercise semantic review without explicit keyword matches, fixed label parsing, user overrides, previous replies, alert protection and history reclassification with stored context.
+
+### Background tests on 1.6.0
+
+The signed package updated in place on the same device with the battery exemption enabled. The saved connection and fallback preference survived a package replacement. APK hashes matched. A standard background test took about a minute to start in one run. Android accepted expedited execution on the final build. Only the synthetic tests include the ten-second minimum delay.
+
+| Built-in input | AICore while minimized | Configured server on fallback | Result |
+| --- | --- | --- | --- |
+| Recruiting ad without an explicit job keyword | Background use blocked (30) | PITCH | Junk |
+| Response to a submitted résumé | Background use blocked (30) | REPLY | Notification |
+
+With the app open, the two models ran together and both returned PITCH for the ad and REPLY for the follow-up. The final background fallback checks took about 2.1 and 2.9 seconds respectively after the test delay. Timing depends on the phone and model server. No private message was used for these connection tests. Rust tests cover masking, route authorization, disagreement, retry timing and two different simulated backends behind an unchanged alias. Live testing left the server's active model unchanged.
 
 ## Scope
 

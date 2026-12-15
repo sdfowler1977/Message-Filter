@@ -183,18 +183,20 @@ pub(super) fn screen(row: &V, rules: &[Rule], filters: &Filters, context: &V) ->
     }
     let raw = s(&row[1]);
     let model = MODEL.get_or_init(Model::train).predict(raw, rules);
-    let ai = if options["deviceIntent"] != false {
+    let device = if options["deviceIntent"] != false {
         label(s(&context["intent"]))
     } else {
         String::new()
     };
+    let peer = label(s(&context["peer"]));
+    let ai = super::background::combine(&device, &peer);
     let prior = options["conversation"] != false && context["replied"] == true;
     let pitch = base["recruiting"] == true;
     let solicited = ai == "REPLY" || ai == "ALERT" || (model == "REPLY" && ai != "SCAM");
     let commercial = ai == "PITCH" || ai == "SCAM";
     let combined = (commercial && (model == "PITCH" || pitch || cat == 1 || cat == 4))
         || (ai.is_empty() && model == "PITCH" && pitch);
-    let mut out = if solicited && commercial {
+    let mut out = if ai == "MIXED" || (solicited && commercial) {
         decision(0, "Mixed evidence · kept visible", false)
     } else if solicited && (cat != 0 || !ai.is_empty()) {
         decision(2, "Likely response or service update", false)
@@ -218,15 +220,23 @@ pub(super) fn screen(row: &V, rules: &[Rule], filters: &Filters, context: &V) ->
     if base.get("contentCategory").is_some() && base["category"] != out["category"] {
         out["contentCategory"] = base["contentCategory"].clone();
     }
-    let origin = if ai.is_empty() {
+    let origin = if !peer.is_empty() {
+        if device.is_empty() {
+            format!("Configured model {peer} · local model {model}")
+        } else {
+            format!("AICore {device} · configured model {peer} · local model {model}")
+        }
+    } else if ai.is_empty() {
         format!("Local model {model}")
     } else {
         format!("AICore {ai} · local model {model}")
     };
     out["reason"] = json!(format!("{} · {origin}", s(&out["reason"])));
     out["model"] = json!(model);
-    out["intent"] = json!(ai);
-    out["review"] = json!(ai.is_empty() && options["deviceIntent"] != false);
+    out["intent"] = json!(device);
+    out["peer"] = json!(peer);
+    out["review"] =
+        json!(ai.is_empty() && (options["deviceIntent"] != false || context["configured"] == true));
     if pitch {
         out["recruiting"] = json!(true);
     }

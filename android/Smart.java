@@ -6,13 +6,11 @@ import android.content.*;
 import android.database.Cursor;
 import android.provider.Telephony;
 import android.telephony.PhoneNumberUtils;
-import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.*;
 
-// All automated decisions stay on this device. Only a fixed intent tag is retained.
+// Review state stores validated intent labels separately from the original text.
 final class Smart {
   static volatile boolean visible;
-  static final AtomicBoolean busy = new AtomicBoolean();
 
   static boolean allowed(String key) {
     try {
@@ -60,7 +58,8 @@ final class Smart {
   }
 
   static JSONObject classify(JSONArray row, Boolean prior, String intent) throws Exception {
-    return (JSONObject) invoke("screen", "message", row, "replied", prior, "intent", intent);
+    return (JSONObject) invoke("screen", "message", row, "replied", prior, "intent", intent,
+        "configured", !Models.autoRoute().isEmpty());
   }
 
   static String predict(Context c, String body, Boolean prior) throws Exception {
@@ -91,59 +90,12 @@ final class Smart {
   static void remember(long id, Boolean prior, JSONObject result) {
     if (id < 0) return;
     int past = prior == null ? -1 : prior ? 1 : 0;
-    db.execSQL("INSERT OR REPLACE INTO decisions(message_id,past,intent,pending) VALUES(?,?,'',?)",
-        new Object[]{id,past,result.optBoolean("review") ? 1 : 0});
+    String binding=Models.autoRoute().isEmpty() ? "" : get("routeId");
+    db.execSQL("INSERT OR REPLACE INTO decisions(message_id,past,intent,pending,route) VALUES(?,?,'',?,?)",
+        new Object[]{id,past,result.optBoolean("review") ? 1 : 0,binding});
   }
 
-  // AICore can refuse background calls. Keep the receipt decision until the UI is visible.
   static void drain(Context context) {
-    if (!visible || !allowed("deviceIntent") || !busy.compareAndSet(false,true)) return;
-    Context app = context.getApplicationContext();
-    models.execute(() -> {
-      boolean empty = false;
-      try {
-        while (visible && allowed("deviceIntent")) {
-          JSONArray next = query("SELECT m.sender,m.body,m.category,m.stamp,m.source,m.reason,m.id,d.past"
-              + " FROM decisions d JOIN messages m ON m.id=d.message_id"
-              + " WHERE d.pending=1 AND m.seen=0 AND m.archived=0 ORDER BY m.id DESC LIMIT 1");
-          if (next.length()==0) {empty = true; break;}
-          JSONArray row=next.getJSONArray(0);
-          long id=row.getLong(6);
-          Boolean prior=row.getInt(7)<0 ? null : row.getInt(7)==1;
-          if (!allowed("conversation")) prior=null;
-          String label=predict(app, row.getString(1), prior);
-          if (!visible || !allowed("deviceIntent")) break;
-          if (prior != null && !allowed("conversation")) break;
-          JSONObject result=classify(row, prior, label);
-          int category=result.getInt("category");
-          android.content.ContentValues values=new android.content.ContentValues();
-          values.put("category",category);
-          values.put("reason",result.getString("reason"));
-          int changed;
-          db.beginTransaction();
-          try {
-            changed=db.update("messages",values,"id=? AND reason=? AND category=? AND seen=0 AND archived=0",
-                new String[]{Long.toString(id),row.getString(5),row.getString(2)});
-            db.execSQL("UPDATE decisions SET pending=0,intent=? WHERE message_id=?",
-                new Object[]{changed==1 ? label : "",id});
-            db.setTransactionSuccessful();
-          } finally {db.endTransaction();}
-          if (changed==1) {
-            if (category==4) app.getSystemService(android.app.NotificationManager.class).cancel((int)id);
-            refresh(app);
-          }
-        }
-      } catch (Exception unavailable) {
-        // Leave the decision pending. Retry on the next foreground visit.
-      } finally {
-        busy.set(false);
-        if (empty && visible) {
-          try {
-            if (query("SELECT 1 FROM decisions JOIN messages ON id=message_id"
-                + " WHERE pending=1 AND seen=0 AND archived=0 LIMIT 1").length()>0) drain(app);
-          } catch (Exception ignored) {}
-        }
-      }
-    });
+    ReviewJob.wake(context.getApplicationContext());
   }
 }

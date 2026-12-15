@@ -308,11 +308,16 @@ public class Panel extends Activity {
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
     else registerReceiver(receiver, f);
     show();
+    if ("local.filter.REVIEWS".equals(getIntent().getAction())) {
+      getIntent().setAction(null);
+      safe(this::reviewPanel);
+    }
   }
 
   public void onPause() {
     active = false;
     Smart.visible = false;
+    ReviewJob.scheduleIfNeeded(this);
     unregisterReceiver(receiver);
     super.onPause();
   }
@@ -997,6 +1002,8 @@ public class Panel extends Activity {
 
   void setOption(String key, boolean value) throws Exception {
     p.edit().putString("filterOptions", filters().put(key, value).toString()).apply();
+    ReviewJob.scheduleIfNeeded(this);
+    if (value) Smart.drain(this);
   }
 
   void filterSwitch(LinearLayout l, String key, String title, boolean def) throws Exception {
@@ -1010,16 +1017,76 @@ public class Panel extends Activity {
     add(l, sw);
   }
 
+  static void clearRoute() {
+    p.edit().remove("autoRoute").remove("autoConnection").remove("routeId").apply();
+  }
+
+  void reviewPanel() throws Exception {
+    LinearLayout l=sheet();
+    Dialog d=popup("Background & models",l);
+    TextView info=label("",14,AQUA);
+    add(l,info);
+    Runnable update=new Runnable() {
+      public void run() {
+        if (!d.isShowing() || isDestroyed()) return;
+        info.setText(ReviewJob.state(Panel.this));
+        info.postDelayed(this,1500);
+      }
+    };
+    update.run();
+    filterSwitch(l,"backgroundAI","Review while app is closed",true);
+    filterSwitch(l,"reviewAlerts","Notify if review is delayed",true);
+    item(l,"Model server",() -> {d.dismiss();provider("Server");});
+    String connection=Models.connection();
+    add(l,label(connection.isEmpty() ? "No preferred connection or local only selected." : connection,14,SOFT));
+    if (!connection.isEmpty()) {
+      add(l,label("For future eligible messages, fallback uses the server if AICore fails or is unsure."
+          + " Parallel asks both. Either sends message text and a prior-reply indicator to the selected endpoint."
+          + " Phone only stops automatic server use.",14,SOFT));
+      LinearLayout route=box(true);
+      String[] names={"Phone only","Fallback","Parallel"};
+      String[] keys={"","fallback","both"};
+      for (int i=0;i<keys.length;i++) {
+        final String mode=keys[i];
+        weight(route,button(names[i],mode.equals(Models.autoRoute()),() -> {
+          if (mode.isEmpty()) clearRoute();
+          else if (!mode.equals(Models.autoRoute())) {
+            if (!connection.equals(Models.connection())) throw new Exception("Connection changed. Reopen this screen.");
+            p.edit().putString("autoRoute",mode).putString("autoConnection",connection)
+                .putString("routeId",UUID.randomUUID().toString()).apply();
+          }
+          d.dismiss();reviewPanel();
+        }));
+      }
+      add(l,route);
+    }
+    add(l,label("Test with a built-in recruiting ad or a reply to an application. Background tests minimize this app for at least 10 seconds.",14,SOFT));
+    Switch reply=new Switch(this);
+    reply.setText("Use application reply");
+    reply.setTextSize(16);
+    reply.setTextColor(INK);
+    reply.setMinHeight(dp(48));
+    add(l,reply);
+    if (!connection.isEmpty()) {
+      item(l,"Test fallback in background",() -> ReviewJob.test(this,"fallback",reply.isChecked()));
+      item(l,"Test both in background",() -> ReviewJob.test(this,"both",reply.isChecked()));
+      item(l,"Test both here",() -> ReviewJob.foregroundTest(this,reply.isChecked()));
+    }
+    item(l,"Test AICore in background",() -> ReviewJob.test(this,"",reply.isChecked()));
+    item(l,"Check pending reviews",() -> Smart.drain(this));
+    item(l,"All model settings",() -> {d.dismiss();modelsPanel();});
+  }
+
   void smartPanel() throws Exception {
     LinearLayout l = sheet();
     Dialog dialog = popup("Smart filtering", l);
     filterSwitch(l, "smart", "Classify intent on this phone", true);
     filterSwitch(l, "conversation", "Consider my earlier replies", true);
-    filterSwitch(l, "deviceIntent", "Review with AICore when open", true);
+    filterSwitch(l, "deviceIntent", "Review with AICore", true);
+    item(l, "Background & models", this::reviewPanel);
     filterSwitch(l, "smartJunk", "Move likely unsolicited messages to Junk", true);
-    add(l, label("The local model checks new messages on arrival. When you open this app, AICore"
-        + " can review unread messages. Prior replies and application updates help keep responses visible."
-        + " Automatic checks never use a cloud provider.", 14, SOFT));
+    add(l, label("Local filtering runs on arrival. Eligible unread texts get a second check. Open Background & models"
+        + " to check pending reviews, retries and the optional model server.", 14, SOFT));
     if (!filters().optBoolean("automatic",true))
       add(l,label("Built-in checks are paused in Filter settings.",14,AQUA));
     add(l, label("MMS text", 17, AQUA));
@@ -1387,6 +1454,7 @@ public class Panel extends Activity {
     weight(latest, button("Check latest SMS", false, () -> checkIntent(false, null)));
     weight(latest, button("Check latest MMS", false, () -> checkIntent(true, null)));
     add(l, latest);
+    item(l, "Background & models", this::reviewPanel);
     item(l, "Test recent SMS", this::recentTest);
     JSONArray samples = (JSONArray) invoke("samples");
     LinearLayout row = null;
@@ -1548,6 +1616,7 @@ public class Panel extends Activity {
             SOFT));
     item(l, "Area codes", this::areas);
     item(l, "Filter settings", this::filterSettings);
+    item(l, "Background & models", this::reviewPanel);
     item(l, "Smart filtering", this::smartPanel);
     item(l, "Message access", this::setup);
     item(l, "Default SMS app", this::smsRole);
@@ -1781,6 +1850,7 @@ public class Panel extends Activity {
                   }
                 });
           });
+    item(l, "Background & models", this::reviewPanel);
     item(l, "Smart filtering", this::smartPanel);
     toggle(l, "auto", "Explain message when opened", false);
     l.addView(label("How to answer questions", 16, AQUA));
@@ -1794,14 +1864,15 @@ public class Panel extends Activity {
     int mode = Math.max(0, Arrays.asList(modes).indexOf(get("mode")));
     item(l, labels[mode] + "   ▾", () -> choose("Review mode", labels, index -> {
       p.edit().putString("mode", modes[index]).apply();
+      if (index==2) clearRoute();
       panel.dismiss();
       modelsPanel();
     }));
     l.addView(label(details[mode], 14, SOFT));
     l.addView(label("Optional providers", 16, AQUA));
-    l.addView(label("Keys use Android Keystore. You review each request before sending. "
-        + "Incoming messages and automatic reviews stay on this phone.", 14, SOFT));
-    for (String id : new String[] {"OpenAI", "Anthropic"}) {
+    l.addView(label("Keys use Android Keystore. Assistant requests show a preview."
+        + " Background & models separately controls automatic review.", 14, SOFT));
+    for (String id : Models.PROVIDERS) {
       boolean active = Models.configured(id);
       item(l, id + "  ·  " + (active ? get("model" + id) : "Set up")
           + (active && id.equals(get("preferred")) ? "  ✓" : ""), () -> {
@@ -1813,12 +1884,25 @@ public class Panel extends Activity {
 
   void provider(String id) {
     LinearLayout l = sheet();
-    Dialog d = popup(id, l);
+    boolean server = id.equals("Server");
+    Dialog d = popup(server ? "Model server" : id, l);
+    EditText url=field("Chat endpoint",get("serverUrl"));
+    if (server) {
+      add(l,label("OpenAI-compatible endpoint or Ollama /api/chat. A stable alias follows model changes on the server.",14,SOFT));
+      url.setSingleLine(true);
+      url.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+      add(l,url);
+    }
     EditText model = field("Exact model ID", get("model" + id)),
         key = field(get("key" + id).isEmpty() ? "API key" : "Stored key · leave blank to keep", "");
-    key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
     key.setSingleLine(true);
+    key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+    key.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+    key.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+    key.setSaveEnabled(false);
+    key.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
     model.setSingleLine(true);
+    model.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
     add(l, model);
     add(l, key);
     Switch api = new Switch(this);
@@ -1834,19 +1918,30 @@ public class Panel extends Activity {
       String m = model.getText().toString().trim();
       if (m.isEmpty()) throw new Exception("Enter the model ID");
       String k = key.getText().toString().trim();
-      if (k.isEmpty() && get("key" + id).isEmpty()) throw new Exception("Enter an API key");
-      if (!k.isEmpty()) Models.save(id, k);
-      SharedPreferences.Editor edit = p.edit().putString("model" + id, m).putString("preferred", id);
-      if (id.equals("OpenAI")) edit.putBoolean("responses", api.isChecked());
-      edit.apply();
+      String address=server ? Models.endpoint(url.getText().toString()) : "";
+      if (server && !address.equals(get("serverUrl")) && k.isEmpty() && !get("key"+id).isEmpty())
+        throw new Exception("Enter the key for the new endpoint or forget the previous connection");
+      if (!server && k.isEmpty() && get("key"+id).isEmpty()) throw new Exception("Enter an API key");
+      synchronized (Models.connections) {
+        if (!k.isEmpty()) Models.save(id, k);
+        SharedPreferences.Editor edit=p.edit().putString("model"+id,m).putString("preferred",id);
+        if (server) edit.putString("serverUrl",address);
+        if (id.equals("OpenAI")) edit.putBoolean("responses",api.isChecked());
+        edit.apply();
+        if (!Models.connection().equals(get("autoConnection"))) clearRoute();
+      }
+      key.setText("");
       d.dismiss();
       modelsPanel();
     });
-    if (!get("key" + id).isEmpty())
+    if (Models.configured(id))
       item(l, "Forget provider", () -> confirm("Forget provider", "Remove the saved " + id + " model and key?", () -> {
-        String other = id.equals("OpenAI") ? "Anthropic" : "OpenAI";
-        p.edit().remove("key" + id).remove("model" + id)
-            .putString("preferred", Models.configured(other) ? other : "").apply();
+        synchronized (Models.connections) {
+          SharedPreferences.Editor edit=p.edit().remove("key"+id).remove("model"+id);
+          if(server) edit.remove("serverUrl");
+          if (id.equals(get("preferred"))) {edit.remove("preferred");clearRoute();}
+          edit.apply();
+        }
         d.dismiss();
         modelsPanel();
       }));
@@ -1890,7 +1985,7 @@ public class Panel extends Activity {
       route.setText(local ? "Local only · AICore or offline guide"
           : get("mode").equals("together") ? "AICore first · preview a second opinion"
           : "AICore first · provider fallback with preview");
-      if (!local) for (String id : new String[] {"OpenAI", "Anthropic"}) {
+      if (!local) for (String id : Models.PROVIDERS) {
         if (Models.configured(id))
           item(providers, "Preview with " + id, () -> review.preview(id, question.getText().toString(), review.prior));
       }
@@ -1966,7 +2061,7 @@ public class Panel extends Activity {
     JSONObject route(String event, String q, boolean automatic) throws Exception {
       return (JSONObject) invoke("review", "mode", get("mode"), "event", event,
           "automatic", automatic, "question", q, "answer", prior, "preferred", get("preferred"),
-          "configured", j("OpenAI", Models.configured("OpenAI"), "Anthropic", Models.configured("Anthropic")));
+          "configured", j("OpenAI", Models.configured("OpenAI"), "Anthropic", Models.configured("Anthropic"), "Server", Models.configured("Server")));
     }
 
     String prompt(String q, String previous) throws Exception {
@@ -2038,15 +2133,16 @@ public class Panel extends Activity {
       if (q.trim().isEmpty()) throw new Exception("Enter a question");
       if (!Models.configured(id)) { provider(id); return; }
       final String model = get("model" + id);
+      final String destination=get("serverUrl");
       final boolean responses = on("responses");
       final String input = prompt(q, previous);
       final int task = seq;
       LinearLayout l = sheet();
       Dialog preview = popup("Review before sending", l);
-      add(l, label(id + "  ·  " + model, 16, AQUA));
+      add(l, label(id + "  ·  " + model + (id.equals("Server")?"\n"+destination:""), 16, AQUA));
       add(l, label(input, 14, INK));
       add(l, button("Send to " + id, true, () -> {
-        if (!current(task) || get("mode").equals("local") || !model.equals(get("model" + id))) {
+        if (!current(task) || get("mode").equals("local") || !model.equals(get("model" + id)) || (id.equals("Server") && !destination.equals(get("serverUrl")))) {
           preview.dismiss();
           throw new Exception("Review changed. Preview it again.");
         }

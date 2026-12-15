@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The user can point the compatible client at an HTTP service on a private
+     network. Models.endpoint restricts HTTP to literal private addresses. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true"/>
+</network-security-config>

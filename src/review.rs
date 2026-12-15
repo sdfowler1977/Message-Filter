@@ -31,12 +31,12 @@ pub(super) fn route(v: &V) -> Result<V, String> {
         return Ok(fallback());
     }
     let ready = |name: &str| v["configured"][name] == true;
-    let preferred = if v["preferred"] == "Anthropic" {
-        "Anthropic"
-    } else {
-        "OpenAI"
+    let preferred = match s(&v["preferred"]) {
+        "Anthropic" => "Anthropic",
+        "Server" => "Server",
+        _ => "OpenAI",
     };
-    let Some(provider) = [preferred, "OpenAI", "Anthropic"]
+    let Some(provider) = [preferred, "OpenAI", "Anthropic", "Server"]
         .into_iter()
         .find(|p| ready(p))
     else {
@@ -154,6 +154,40 @@ pub(super) fn request(v: &V) -> Result<V, String> {
     }
     let messages = json!([{"role":"user","content":text}]);
     Ok(match s(&v["provider"]) {
+        "Server" => {
+            let base = s(&v["endpoint"]).trim().trim_end_matches('/');
+            if !base.starts_with("https://") && !base.starts_with("http://") {
+                return Err("Enter a complete model server address".into());
+            }
+            let (url, mut body) = if base.ends_with("/api/chat") {
+                (
+                    base.to_owned(),
+                    json!({"model":model,"messages":messages,"stream":false}),
+                )
+            } else if base.ends_with("/responses") {
+                (
+                    base.to_owned(),
+                    json!({"model":model,"input":text,"store":false}),
+                )
+            } else {
+                let url = if base.ends_with("/chat/completions") {
+                    base.to_owned()
+                } else if base.ends_with("/v1") {
+                    format!("{base}/chat/completions")
+                } else {
+                    format!("{base}/v1/chat/completions")
+                };
+                (
+                    url,
+                    json!({"model":model,"messages":messages,"stream":false}),
+                )
+            };
+            if v["intent"] == true && url.ends_with("/chat/completions") {
+                body["temperature"] = json!(0.0);
+                body["max_tokens"] = json!(256);
+            }
+            json!({"url":url,"body":body})
+        }
         "Anthropic" => json!({"url":"https://api.anthropic.com/v1/messages",
             "body":{"model":model,"messages":messages,"max_tokens":1536}}),
         "OpenAI" if v["responses"] == true => json!({"url":"https://api.openai.com/v1/responses",
@@ -175,7 +209,7 @@ pub(super) fn answer(v: &V) -> Result<V, String> {
                 }
             }
         }
-        "OpenAI" if v["responses"] == true => {
+        "OpenAI" | "Server" if v["responses"] == true => {
             for message in data["output"].as_array().into_iter().flatten() {
                 if message["type"] != "message" || message["role"] != "assistant" {
                     continue;
@@ -187,7 +221,10 @@ pub(super) fn answer(v: &V) -> Result<V, String> {
                 }
             }
         }
-        "OpenAI" => parts.push(s(&data["choices"][0]["message"]["content"])),
+        "Server" if data["message"]["content"].is_string() => {
+            parts.push(s(&data["message"]["content"]))
+        }
+        "OpenAI" | "Server" => parts.push(s(&data["choices"][0]["message"]["content"])),
         _ => return Err("Unknown provider".into()),
     }
     let text = parts.join("\n");

@@ -131,18 +131,64 @@ final class Models {
     return new String(cipher.doFinal(Base64.decode(v[1], 2)), "UTF-8");
   }
 
+  static final Object connections = new Object();
+  static final String[] PROVIDERS = {"Server","OpenAI","Anthropic"};
+
+  static String endpoint(String address) throws Exception {
+    URI uri = new URI(address.trim());
+    String host = uri.getHost();
+    if (host == null || uri.getRawUserInfo()!=null || uri.getRawQuery()!=null
+        || uri.getFragment()!=null || uri.getPort()>65535 || uri.getPort()==0)
+      throw new IOException("Use a server URL without keys, query parameters or fragments");
+    if ("http".equals(uri.getScheme())) {
+      if (!host.matches("[0-9]+(\\.[0-9]+){3}")) throw new IOException("Use HTTPS or a private IP address");
+      InetAddress ip = InetAddress.getByName(host);
+      byte[] octets = ip.getAddress();
+      boolean tailnet = octets[0]==100 && (octets[1]&192)==64;
+      if (!tailnet && !ip.isSiteLocalAddress() && !ip.isLoopbackAddress())
+        throw new IOException("Public endpoints require HTTPS");
+    } else if (!"https".equals(uri.getScheme())) throw new IOException("Use HTTP or HTTPS");
+    return uri.toASCIIString().replaceAll("/+$","");
+  }
+
   static boolean configured(String id) {
-    return !get("model" + id).isEmpty() && !get("key" + id).isEmpty();
+    return Arrays.asList(PROVIDERS).contains(id) && !get("model"+id).isEmpty()
+        && (id.equals("Server") ? !get("serverUrl").isEmpty() : !get("key"+id).isEmpty());
+  }
+
+  static String connection() {
+    String id=get("preferred");
+    if (!configured(id) || get("mode").equals("local")) return "";
+    return id+" · "+get("model"+id)+(id.equals("Server") ? " · "+get("serverUrl") : "");
+  }
+
+  static String autoRoute() {
+    String path=get("autoRoute");
+    return !path.isEmpty() && !connection().isEmpty() && connection().equals(get("autoConnection"))
+        ? path : "";
   }
 
   static String cloud(String id, String model, boolean responses, String prompt) throws Exception {
+    return request(id,model,responses,prompt,false,"");
+  }
+
+  static String request(String id, String model, boolean responses, String prompt,
+      boolean automatic,String expected) throws Exception {
+    String key, url;
+    synchronized (connections) {
+      if (!expected.isEmpty() && !expected.equals(connection())) throw new IOException("Connection changed");
+      if (get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
+      url = id.equals("Server") ? endpoint(get("serverUrl")) : "";
+      key = id.equals("Server") && get("key"+id).isEmpty() ? "" : token(id);
+    }
+    if (id.equals("Server")) responses = url.endsWith("/responses");
     JSONObject request = (JSONObject) invoke(
-        "provider_request", "provider", id, "model", model, "responses", responses, "prompt", prompt);
-    String key = token(id);
+        "provider_request", "provider", id, "model", model, "responses", responses, "prompt", prompt,
+        "endpoint",url,"intent",automatic);
     HttpURLConnection h = (HttpURLConnection) new URL(request.getString("url")).openConnection();
     try {
-      h.setConnectTimeout(15000);
-      h.setReadTimeout(90000);
+      h.setConnectTimeout(automatic ? 8000 : 15000);
+      h.setReadTimeout(automatic ? 45000 : 90000);
       h.setInstanceFollowRedirects(false);
       h.setRequestMethod("POST");
       h.setDoOutput(true);
@@ -150,7 +196,7 @@ final class Models {
       if (id.equals("Anthropic")) {
         h.setRequestProperty("anthropic-version", "2023-06-01");
         h.setRequestProperty("x-api-key", key);
-      } else h.setRequestProperty("Authorization", "Bearer " + key);
+      } else if (!key.isEmpty()) h.setRequestProperty("Authorization", "Bearer " + key);
       JSONObject payload = request.getJSONObject("body");
       try (OutputStream out = h.getOutputStream()) {
         out.write(payload.toString().getBytes("UTF-8"));

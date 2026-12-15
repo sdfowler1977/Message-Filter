@@ -1,5 +1,6 @@
 mod areas;
 mod audit;
+mod background;
 mod intent;
 mod learning;
 mod protocol;
@@ -304,6 +305,10 @@ pub fn run(v: &V) -> Result<V, String> {
         "filter_lists" => return Ok(signals::lists()),
         "provider_request" => return review::request(v),
         "provider_answer" => return review::answer(v),
+        "automatic_plan" => return Ok(background::plan(v)),
+        "automatic_retry" => return Ok(background::retry(v)),
+        "peer_label" => return Ok(json!(background::parse_peer(s(&v["answer"])))),
+        "peer_prompt" => return background::peer_prompt(v),
         "intent_prompt" => return intent::prompt(v),
         "intent_label" => return Ok(json!(intent::label(s(&v["answer"])))),
         "screen" | "screen_batch" | "classify" | "batch" | "preview" | "areas" | "audit" => (),
@@ -332,7 +337,7 @@ pub fn run(v: &V) -> Result<V, String> {
                             m,
                             &rules,
                             &filters,
-                            &json!({"replied":m[9]==1,"intent":m[10]}),
+                            &json!({"replied":m[9]==1,"intent":m[10],"peer":m[11]}),
                         )
                     } else {
                         classify(&rules, &filters, m)
