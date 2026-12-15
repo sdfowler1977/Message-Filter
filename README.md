@@ -1,5 +1,7 @@
 # Message Filter
 
+[Android installer](distribution/Message-Filter.apk) · Version 1.1.1
+
 A local SMS inbox and incoming call screener for Android 10 and later, ARM64 and x86-64. The Rust engine is shared by the phone and the line-oriented command-line program. Android framework bindings implement the activity, telephony services, notification listener, private SQLite storage, keystore and optional device model.
 
 ## First use
@@ -30,3 +32,13 @@ For the headless engine, run cargo run --locked and submit one JSON object per l
     {"op":"classify","message":["+17025550123","Your code is 391024"],"rules":[["Area","702",4]]}
     {"op":"call","number":"8135550102","rules":[["Calls","813",1]]}
     {"op":"batch","rows":[["Store","Flash sale"],["Bank","Payment received"]]}
+
+## Area history and recovery
+
+Area history ranks up to 1,500 recent SMS by the number classified as promotions or junk before the area policy. Review the count of other texts and distinct senders before changing a rule. This helps prevent a block from manufacturing its own evidence. Nothing is sent to a provider by this view.
+
+When the app holds the SMS role, the optional local-only setting stores new junk in the private inbox instead of inserting it in the system provider. Open a held message and choose Copy to system SMS inbox to release it. Back up before uninstalling. Automatic system deletion is deliberately replaced with this reversible action. A separate auto-archive option controls visibility inside Message Filter.
+
+## Local integrations
+
+The headless executable also handles newline-separated JSON-RPC 2.0 requests over standard input and output. The MCP subset supports initialize, ping, tools/list and tools/call with the filter tool. The ACP subset supports protocol 1 initialize, session/new and text session/prompt with a session/update response. A2A message/send accepts a first data part with the same input fields as the CLI, or text for guide questions. These local adapters have no sockets, phone permissions, access to credentials or implicit access to the Android archive. They do not provide an HTTP server or remote administration.

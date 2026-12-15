@@ -1,14 +1,38 @@
 package local.filter;
+
 import android.content.*;
 import android.provider.Telephony;
 import android.telephony.SmsMessage;
-public class Incoming extends BroadcastReceiver{
- public void onReceive(Context c,Intent intent){
- boolean deliver=Telephony.Sms.Intents.SMS_DELIVER_ACTION.equals(intent.getAction());if(!deliver&&(!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())||Delivery.primary(c)))return;
- PendingResult done=goAsync();
- new Thread(()->{try{Core.init(c);SmsMessage[] parts=Telephony.Sms.Intents.getMessagesFromIntent(intent);
- StringBuilder b=new StringBuilder();for(SmsMessage part:parts)b.append(part.getDisplayMessageBody());
- if(deliver)Delivery.incoming(c,parts[0].getOriginatingAddress(),b.toString(),parts[0].getTimestampMillis(),intent.getIntExtra("subscription",-1));
- Core.receive(c,parts[0].getOriginatingAddress(),b.toString(),parts[0].getTimestampMillis(),"SMS",true);
- }catch(Exception e){Core.error(c,e);}finally{done.finish();}}).start();}
+
+public class Incoming extends BroadcastReceiver {
+  public void onReceive(Context c, Intent intent) {
+    boolean deliver = Telephony.Sms.Intents.SMS_DELIVER_ACTION.equals(intent.getAction());
+    if (!deliver
+        && (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())
+            || Delivery.primary(c))) return;
+    PendingResult done = goAsync();
+    new Thread(
+            () -> {
+              try {
+                Core.init(c);
+                SmsMessage[] parts = Telephony.Sms.Intents.getMessagesFromIntent(intent);
+                StringBuilder b = new StringBuilder();
+                for (SmsMessage part : parts) b.append(part.getDisplayMessageBody());
+                Core.receive(
+                    c,
+                    parts[0].getOriginatingAddress(),
+                    b.toString(),
+                    parts[0].getTimestampMillis(),
+                    "SMS",
+                    true,
+                    deliver,
+                    intent.getIntExtra("subscription", -1));
+              } catch (Exception e) {
+                Core.error(c, e);
+              } finally {
+                done.finish();
+              }
+            })
+        .start();
+  }
 }

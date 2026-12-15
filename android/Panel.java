@@ -1,267 +1,1759 @@
 package local.filter;
+
+import static local.filter.Core.*;
+
 import android.app.*;
 import android.content.*;
 import android.content.pm.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
+import android.net.Uri;
 import android.os.*;
 import android.provider.*;
+import android.text.*;
 import android.view.*;
 import android.widget.*;
-import android.net.Uri;
-import android.text.*;
-import java.util.*;
 import java.text.DateFormat;
+import java.util.*;
 import org.json.*;
-import static local.filter.Core.*;
-public class Panel extends Activity{
- static final int BG=0xff061321,CARD=0xff14263b,EDGE=0xff284159,INK=0xffeef5fc,SOFT=0xffaec2d8,AQUA=0xff6ddbf0;
- static final int[] tint={0xff97ccff,0xffedc487,0xffb9afff,0xff83e4c1,0xffffa6a5};
- LinearLayout root,body;String page="Inbox",filter="",thread="",threadSource="",search="",pw="";int offset=0;
- boolean active=false;
- interface Task{void run()throws Exception;}
- interface Job{String run()throws Exception;}
- void safe(Task t){try{t.run();}catch(Exception e){toast(e.getMessage());}}
- void toast(String msg){Toast.makeText(this,msg==null?"Unavailable":msg,Toast.LENGTH_LONG).show();}
- void background(Job job){toast("Working…");io.execute(()->{try{String msg=job.run();runOnUiThread(()->{if(!isDestroyed()){show();toast(msg);}});}catch(Exception e){error(this,e);runOnUiThread(()->toast(e.toString()));}});}
- int dp(int x){return Math.round(x*getResources().getDisplayMetrics().density);}
- LinearLayout box(boolean horizontal){LinearLayout l=new LinearLayout(this);l.setOrientation(horizontal?0:1);l.setGravity(horizontal?Gravity.CENTER_VERTICAL:Gravity.START);return l;}
- GradientDrawable surface(int fill,int radius){GradientDrawable d=new GradientDrawable();d.setCornerRadius(dp(radius));d.setColor(fill);d.setStroke(dp(1),fill==AQUA?AQUA:EDGE);return d;}
- TextView label(String t,int size,int color){TextView v=new TextView(this);v.setText(t);v.setTextSize(size);v.setTextColor(color);v.setPadding(dp(8),dp(5),dp(8),dp(5));v.setLineSpacing(dp(2),1);return v;}
- TextView button(String name,boolean chosen,Task fn){TextView b=label(name,14,chosen?BG:INK);b.setTypeface(Typeface.DEFAULT_BOLD);b.setMinHeight(dp(46));b.setGravity(Gravity.CENTER);b.setBackground(new RippleDrawable(android.content.res.ColorStateList.valueOf(0x446ddbf0),surface(chosen?AQUA:CARD,22),null));b.setOnClickListener(v->safe(fn));b.setFocusable(true);return b;}
- void weight(LinearLayout parent,View view){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.setMargins(dp(2),dp(2),dp(2),dp(2));parent.addView(view,lp);}
- void add(LinearLayout parent,View view){LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(dp(2),dp(3),dp(2),dp(3));parent.addView(view,lp);}
- void item(LinearLayout l,String title,Task fn){add(l,button(title,false,fn));}
- EditText field(String hint,String value){EditText e=new EditText(this);e.setHint(hint);e.setText(value);e.setHintTextColor(SOFT);e.setTextColor(INK);e.setTextSize(16);e.setMaxLines(6);e.setMinHeight(dp(50));e.setBackground(surface(BG,15));e.setPadding(dp(12),dp(10),dp(12),dp(10));return e;}
- void toggle(LinearLayout l,String key,String title,boolean def){Switch sw=new Switch(this);sw.setText(title);sw.setTextColor(INK);sw.setTextSize(16);sw.setMinHeight(dp(48));sw.setChecked(p.getBoolean(key,def));sw.setOnCheckedChangeListener((v,b)->{p.edit().putBoolean(key,b).apply();show();});add(l,sw);}
- LinearLayout sheet(){LinearLayout l=box(false);l.setPadding(dp(16),dp(15),dp(16),dp(16));l.setBackground(surface(BG,18));return l;}
- Dialog popup(String name,LinearLayout l){Dialog d=new Dialog(this);d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);d.requestWindowFeature(Window.FEATURE_NO_TITLE);LinearLayout top=box(true);TextView title=label(name,20,INK);title.setTypeface(Typeface.DEFAULT_BOLD);weight(top,title);top.addView(button(" Close ",false,d::dismiss));l.addView(top,0);ScrollView sc=new ScrollView(this);sc.addView(l);d.setContentView(sc);d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));d.show();d.getWindow().setLayout(Math.min(dp(550),getResources().getDisplayMetrics().widthPixels-dp(22)),-2);return d;}
- void text(String title,String msg){LinearLayout l=sheet();TextView t=label(msg,16,INK);t.setTextIsSelectable(true);l.addView(t);popup(title,l);}
- void choose(String title,String[] names,java.util.function.IntConsumer f){LinearLayout l=sheet();Dialog d=popup(title,l);for(int i=0;i<names.length;i++){int n=i;item(l,names[i],()->{d.dismiss();f.accept(n);});}}
- void confirm(String name,String message,Task action){LinearLayout l=sheet();l.addView(label(message,16,INK));Dialog d=popup(name,l);add(l,button("Apply",true,()->{d.dismiss();action.run();}));}
- BroadcastReceiver receiver=new BroadcastReceiver(){public void onReceive(Context c,Intent i){show();}};
- public void onCreate(Bundle state){super.onCreate(state);init(this);
- getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
- root=box(false);root.setBackgroundColor(BG);root.setPadding(dp(12),dp(6),dp(12),dp(8));
- if(Build.VERSION.SDK_INT>=35)root.setOnApplyWindowInsetsListener((v,w)->{android.graphics.Insets in=w.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());v.setPadding(in.left+dp(12),in.top+dp(6),in.right+dp(12),in.bottom+dp(8));return w;});
- setContentView(root);
- if(state!=null){page=state.getString("page","Inbox");filter=state.getString("filter","");offset=state.getInt("offset");search=state.getString("search","");}
- long id=this instanceof Notice?getIntent().getLongExtra("row",-1):-1;if(id>0&&state==null)safe(()->detail(id));
- else if(Intent.ACTION_SENDTO.equals(getIntent().getAction())&&getIntent().getData()!=null){String addr=getIntent().getData().getSchemeSpecificPart().split("\\?",-1)[0];compose(addr,getIntent().getStringExtra("sms_body"));}else if(!on("intro")){p.edit().putBoolean("intro",true).apply();setup();}
- }
- public void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("page",page);b.putString("filter",filter);b.putString("search",search);b.putInt("offset",offset);}
- public void onResume(){super.onResume();active=true;IntentFilter f=new IntentFilter("local.filter.UPDATE");if(Build.VERSION.SDK_INT>=33)registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);else registerReceiver(receiver,f);show();}
- public void onPause(){active=false;unregisterReceiver(receiver);super.onPause();}
- public void onBackPressed(){if(!thread.isEmpty()||!filter.isEmpty()||!search.isEmpty()||!page.equals("Inbox"))nav("Inbox");else super.onBackPressed();}
- void smsRole(){android.app.role.RoleManager rm=getSystemService(android.app.role.RoleManager.class);if(!rm.isRoleAvailable(android.app.role.RoleManager.ROLE_SMS)){toast("No SMS role on this device");return;}
- if(Delivery.primary(this)){startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));return;}
- confirm("Default SMS app","Receive and send SMS here. This mode handles text messages only. MMS attachments and RCS are not supported. Keep your current default for multimedia messaging.",()->startActivityForResult(rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_SMS),21));}
- void compose(String to,String draft){LinearLayout l=sheet();Dialog d=popup("New SMS",l);EditText recipient=field("Phone number",to),message=field("Message",draft);recipient.setInputType(3);add(l,recipient);add(l,message);
- item(l,Delivery.primary(this)?"Review SMS":"Open SMS app",()->{String n=recipient.getText().toString().trim(),b=message.getText().toString();if(!Delivery.primary(this)){startActivity(new Intent(Intent.ACTION_SENDTO,Uri.fromParts("smsto",n,null)).putExtra("sms_body",b));return;}
- if(!granted("SEND_SMS")){requestPermissions(new String[]{"android.permission.SEND_SMS"},22);return;}
- confirm("Send to "+n+"?",b+"\n\nCarrier charges may apply.",()->{Delivery.send(this,n,b);d.dismiss();nav("Inbox");});});}
- void nav(String where){page=where;offset=0;filter=search=thread=threadSource="";show();}
- void show(){if(root==null||isDestroyed())return;root.removeAllViews();LinearLayout top=box(true);
- top.addView(button(" Menu ",false,this::menu));TextView title=label(thread.isEmpty()?page:thread,21,INK);title.setSingleLine();title.setEllipsize(TextUtils.TruncateAt.END);title.setTypeface(Typeface.DEFAULT_BOLD);weight(top,title);top.addView(button(" Settings ",false,this::settings));add(root,top);
- body=box(false);root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
- LinearLayout nav=box(true);for(String key:new String[]{"Inbox","Junk","Stats","Rules"})weight(nav,button(key,page.equals(key),()->nav(key)));add(root,nav);
- LinearLayout bottom=box(true);bottom.setBackground(surface(BG,28));bottom.addView(button(" Test ",false,this::test));weight(bottom,button("Ask about filtering",true,()->help(null)));add(root,bottom);
- LinearLayout current=body;current.post(()->{if(current!=body)return;safe(()->{if(page.equals("Stats"))stats();else if(page.equals("Rules"))rulesPage();else inbox();});});
- }
- void menu(){choose("Workspace",new String[]{"Inbox","Junk","Archive","Stats","Rules","Data","Models","Diagnostics","Setup","New SMS","Default SMS app"},i->{switch(i){case 5:data();break;case 6:modelsPanel();break;case 7:diagnostics();break;case 8:setup();break;case 9:compose("","");break;case 10:smsRole();break;default:nav(new String[]{"Inbox","Junk","Archive","Stats","Rules"}[i]);}});}
- int capacity(int row){return Math.max(1,(body.getHeight()-dp(120))/(int)(dp(row)*Math.max(1,getResources().getConfiguration().fontScale)));}
- void pager(int count,int size){LinearLayout bar=box(true);
- TextView prev=button("Back",false,()->{offset=Math.max(0,offset-size);show();});prev.setEnabled(offset>0);prev.setAlpha(offset>0?1f:.4f);weight(bar,prev);
- TextView c=label(count==0?"0":(offset+1)+"–"+Math.min(count,offset+size)+" / "+count,12,SOFT);c.setGravity(Gravity.CENTER);weight(bar,c);
- TextView next=button("Next",false,()->{offset+=size;show();});next.setEnabled(count>offset+size);next.setAlpha(next.isEnabled()?1f:.4f);weight(bar,next);add(body,bar);}
- void inbox()throws Exception{
- LinearLayout controls=box(true);
- weight(controls,button(filter.isEmpty()?"Filters":filter,!filter.isEmpty(),this::filters));
- weight(controls,button(search.isEmpty()?"Search":"Clear",!search.isEmpty(),()->{if(!search.isEmpty()){search="";offset=0;show();return;}LinearLayout l=sheet();EditText e=field("Sender or message","");add(l,e);Dialog d=popup("Search",l);item(l,"Search",()->{search=e.getText().toString().trim();offset=0;d.dismiss();show();});}));
- weight(controls,button(!thread.isEmpty()?"Return":on("group")?"Threads":"Singles",on("group"),()->{if(!thread.isEmpty())thread=threadSource="";else p.edit().putBoolean("group",!on("group")).apply();offset=0;show();}));add(body,controls);
- String where="archived="+(page.equals("Archive")?1:0);List<String> args=new ArrayList<>();
- if(page.equals("Junk"))where+=" AND category=4";else if(page.equals("Inbox"))where+=" AND category!=4";
- if(!on("hub")||get("source").equals("SMS"))where+=" AND source IN ('SMS','Sent')";else if(get("source").equals("Chats"))where+=" AND source NOT IN ('SMS','Sent')";
- if(!filter.isEmpty()){if(filter.equals("Unread"))where+=" AND seen=0";else where+=" AND category="+Arrays.asList(cats).indexOf(filter);}
- if(!thread.isEmpty()){where+=" AND sender=? AND source=?";args.add(thread);args.add(threadSource);}
- if(!search.isEmpty()){where+=" AND (instr(lower(sender),lower(?))>0 OR instr(lower(body),lower(?))>0)";args.add(search);args.add(search);}
- boolean group=on("group")&&thread.isEmpty();
- String sql=" FROM messages WHERE "+where;
- String[] params=args.toArray(new String[0]);
- int count=query("SELECT count(*) FROM (SELECT 1"+sql+(group?" GROUP BY sender,source":"")+")",params).getJSONArray(0).getInt(0);
- int size=capacity(90);if(offset>=count)offset=0;
- String q=group?"SELECT "+cols+",count(*),max(printf('%020d:%020d',stamp,id))"+sql+" GROUP BY sender,source":"SELECT "+cols+",1"+sql;
- JSONArray rows=query(q+" ORDER BY stamp DESC,id DESC LIMIT "+size+" OFFSET "+offset,params);
- LinearLayout list=box(false);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
- if(count==0){list.setGravity(Gravity.CENTER);TextView info=label(!granted("RECEIVE_SMS")?"Incoming SMS is off":page.equals("Junk")?"No junk here":"No matching messages",21,INK);list.addView(info);list.addView(label(!granted("RECEIVE_SMS")?"Grant access to filter new texts.":"Try another filter or import previous texts.",14,SOFT));list.addView(button("  "+(!granted("RECEIVE_SMS")?"Set up access":"Data & history")+"  ",true,()->{if(!granted("RECEIVE_SMS"))setup();else data();}));}
- for(int i=0;i<rows.length();i++){
- JSONArray m=rows.getJSONArray(i);int cat=m.getInt(2);long id=m.getLong(8);String sender=m.getString(0),source=m.getString(4);int n=m.getInt(9);
- LinearLayout card=box(false);card.setPadding(dp(5),dp(3),dp(5),dp(3));card.setBackground(surface(CARD,16));
- LinearLayout line=box(true);TextView who=label((m.getInt(6)==0?"•  ":"")+sender+(n>1?"  ("+n+")":""),16,INK);who.setSingleLine();who.setEllipsize(TextUtils.TruncateAt.END);who.setTypeface(Typeface.DEFAULT_BOLD);weight(line,who);line.addView(label(cats[cat],13,tint[cat]));card.addView(line);
- TextView sample=label(m.getString(1),14,SOFT);sample.setSingleLine();sample.setEllipsize(TextUtils.TruncateAt.END);card.addView(sample);
- TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(m.getLong(3)))+"   ·   "+source,11,SOFT);time.setSingleLine();time.setPadding(dp(8),0,dp(8),dp(3));card.addView(time);
- card.setFocusable(true);card.setOnClickListener(v->safe(()->{if(n>1){thread=sender;threadSource=source;offset=0;show();}else detail(id);}));add(list,card);
- }pager(count,size);
- }
- void filters(){LinearLayout l=sheet();Dialog d=popup("Filters",l);for(String f:new String[]{"All","Unread","General","Promotion","Notification","Transaction","Junk"}){if(page.equals("Junk")&&Arrays.asList(cats).contains(f))continue;item(l,f,()->{if(f.equals("Junk")&&page.equals("Inbox"))page="Junk";filter=f.equals("All")?"":f;offset=0;d.dismiss();show();});}
- if(on("hub"))for(String f:new String[]{"Both","SMS","Chats"})add(l,button(f,get("source").equals(f),()->{p.edit().putString("source",f).apply();offset=0;d.dismiss();show();}));}
- void detail(long id)throws Exception{
- JSONArray m=row(id);String sender=m.getString(0),src=m.getString(4);int cat=m.getInt(2);
- db.execSQL("UPDATE messages SET seen=1 WHERE id=?",new Object[]{id});getSystemService(NotificationManager.class).cancel((int)id);
- LinearLayout l=sheet();Dialog d=popup(sender,l);d.setOnDismissListener(x->show());
- l.addView(label(cats[cat]+"  ·  "+m.getString(5),14,tint[cat]));l.addView(label(src+"  ·  "+new Date(m.getLong(3)),12,SOFT));
- TextView msg=label(m.getString(1),18,INK);msg.setTextIsSelectable(true);add(l,msg);
- item(l,"Open conversation",()->{if((src.equals("SMS")||src.equals("Sent"))&&Delivery.primary(this)){compose(sender,"");return;}Intent in=(src.equals("SMS")||src.equals("Sent"))?new Intent(Intent.ACTION_SENDTO,Uri.fromParts("smsto",sender,null)):getPackageManager().getLaunchIntentForPackage(src);if(in==null)throw new Exception("Messaging app unavailable");startActivity(in);});
- item(l,"Correct category",()->choose("Remember similar wording",cats,k->safe(()->{JSONArray learn=(JSONArray)invoke("learn","message",a(sender,m.getString(1),k));
- db.beginTransaction();try{if(!learn.getString(1).isEmpty())rule(learn);db.execSQL("UPDATE messages SET category=?,reason='Your correction',archived=0 WHERE id=?",new Object[]{k,id});db.setTransactionSuccessful();}finally{db.endTransaction();}
- if(k==4&&cat!=4)p.edit().putInt("misses",p.getInt("misses",0)+1).apply();d.dismiss();toast("Correction saved");})));
- LinearLayout choices=box(true);weight(choices,button("Trust",false,()->preview(a("Trust",sender,0))));weight(choices,button("Block sender",false,()->preview(a("Sender",sender,4))));add(l,choices);
- item(l,"Suggest rule",()->{JSONArray r=(JSONArray)invoke("suggest","message",m,"rows",query("SELECT sender,body,category FROM messages ORDER BY stamp DESC LIMIT 500"));editor(r);});
- item(l,"Ask about this message",()->help(m));
- if(on("auto")){TextView review=label("",15,AQUA);add(l,review);LinearLayout actions=box(false);add(l,actions);ask(d,m,"Review this message for spam or fraud.","Device","",review,actions,new int[]{0},new String[]{""});}
- boolean archived=m.getInt(7)==1;
- item(l,archived?"Restore":"Archive",()->{db.execSQL("UPDATE messages SET archived=? WHERE id=?",new Object[]{archived?0:1,id});d.dismiss();});
- item(l,"Mark unread",()->{db.execSQL("UPDATE messages SET seen=0 WHERE id=?",new Object[]{id});d.dismiss();});
- }
- static final String[] textArea={"Allow","Sales risk","Block"};
- static final String[] callArea={"Ring","Silence","Reject"};
- void areas()throws Exception{
- LinearLayout l=sheet();Dialog dialog=popup("Area codes",l);
- android.app.role.RoleManager manager=getSystemService(android.app.role.RoleManager.class);
- String role=android.app.role.RoleManager.ROLE_CALL_SCREENING;
- boolean enabled=manager.isRoleHeld(role);
- l.addView(label("All texts still run through content filters. Allow keeps the result. Sales risk moves only ordinary unmatched texts to Promotion. Block sends texts to Junk and preserves the content verdict.",14,SOFT));
- add(l,button("Add area code",true,()->areaEdit(dialog,"",0,0)));
- JSONArray view=query("SELECT value,max(CASE WHEN kind='Area' THEN category ELSE 0 END),max(CASE WHEN kind='Calls' THEN category ELSE 0 END) FROM rules WHERE kind IN ('Area','Calls') GROUP BY value ORDER BY value");
- for(int i=0;i<view.length();i++){
- JSONArray row=view.getJSONArray(i);String code=row.getString(0);int sms=row.getInt(1)==4?2:row.getInt(1),call=row.getInt(2);
- item(l,code+"     "+textArea[sms]+"    /    "+callArea[call],()->areaEdit(dialog,code,sms,call));}
- l.addView(label("Incoming calls  ·  "+(enabled?"Screening enabled":"Screening off")+"\nSaved contacts normally bypass Android screening. Failed caller verification silences otherwise ringing calls. Exact trusted numbers always ring.",14,SOFT));
- item(l,enabled?"Manage screening":"Enable call screening",()->{if(!manager.isRoleAvailable(role))throw new Exception("Call screening is unavailable on this device");dialog.dismiss();startActivityForResult(enabled?new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS):manager.createRequestRoleIntent(role),21);});
- item(l,"Test a number",this::test);
- if(!get("lastCall").isEmpty())l.addView(label("Last decision\n"+get("lastCall"),13,SOFT));
- }
- void areaEdit(Dialog parent,String code,int sms,int calls){
- LinearLayout l=sheet();Dialog d=popup("Area rule",l);
- EditText e=field("Three digits",code);e.setInputType(InputType.TYPE_CLASS_NUMBER);e.setEnabled(code.isEmpty());add(l,e);
- int[] values={sms,calls};
- for(int i=0;i<2;i++){int index=i;String[] names=i==0?textArea:callArea;
- l.addView(label(i==0?"Texts":"Calls",16,AQUA));LinearLayout line=box(true);
- for(int n=0;n<3;n++){int val=n;weight(line,button(names[n],values[i]==n,()->{values[index]=val;for(int k=0;k<3;k++){TextView t=(TextView)line.getChildAt(k);t.setTextColor(k==val?BG:INK);t.setBackground(surface(k==val?AQUA:CARD,22));}}));}add(l,line);}
- add(l,button("Save area rule",true,()->{String digits=e.getText().toString();
- JSONArray text=a("Area",digits,values[0]==2?4:values[0]),call=a("Calls",digits,values[1]);
- invoke("validate","rule",text);invoke("validate","rule",call);
- db.beginTransaction();try{rule(text);rule(call);db.setTransactionSuccessful();}finally{db.endTransaction();}
- d.dismiss();parent.dismiss();show();areas();toast("Saved for new messages and calls");}));
- item(l,"Preview text changes",()->previewArea(a("Area",e.getText().toString(),values[0]==2?4:values[0])));
- if(!code.isEmpty())item(l,"Remove "+code,()->confirm("Remove "+code+"?","Remove the area preferences for both calls and texts. Regular filters stay active.",()->{db.execSQL("DELETE FROM rules WHERE value=? AND kind IN ('Area','Calls')",new Object[]{code});d.dismiss();parent.dismiss();show();areas();}));
- }
- void previewArea(JSONArray rule)throws Exception{invoke("validate","rule",rule);background(()->{StringBuilder samples=new StringBuilder();int n=bulk(false,rule,samples);runOnUiThread(()->{if(active)text("Area preview",n+" changes on reclassification"+samples);});return "Preview ready";});}
- void rulesPage()throws Exception{
- LinearLayout row=box(true);weight(row,button("Add rule",true,()->editor(a("Phrase","",4))));weight(row,button("Area codes",false,this::areas));weight(row,button("Reclassify",false,()->preview(null)));add(body,row);
- JSONArray rs=query("SELECT kind,value,category,id FROM rules WHERE kind NOT IN ('Area','Calls') ORDER BY id DESC");int size=capacity(79);if(offset>=rs.length())offset=0;
- LinearLayout list=box(false);body.addView(list,new LinearLayout.LayoutParams(-1,0,1));
- if(rs.length()==0){list.setGravity(Gravity.CENTER);list.addView(label("No personal rules yet",20,INK));list.addView(label("Trust a sender, match a phrase or use a pattern. Trust and sender rules take priority over phrases. Area rules retain the content verdict.",15,SOFT));}
- for(int i=offset;i<Math.min(rs.length(),offset+size);i++){
- JSONArray r=rs.getJSONArray(i);int k=r.getInt(2);
- TextView t=button(r.getString(0)+"    ·    "+cats[k]+"\n"+r.getString(1),false,()->editor(r));t.setMaxLines(2);t.setEllipsize(TextUtils.TruncateAt.END);t.setTextColor(tint[k]);t.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);t.setPadding(dp(18),dp(9),dp(18),dp(9));add(list,t);
- }pager(rs.length(),size);}
- void editor(JSONArray r)throws Exception{
- LinearLayout l=sheet();Dialog d=popup("Rule",l);String[] kind={r.getString(0)};int[] cat={r.getInt(2)};
- EditText e=field("Sender, phrase or regex",r.getString(1));String[] kinds={"Trust","Sender","Phrase","Pattern"};
- TextView type=button(kind[0],false,()->{}),target=button(cats[cat[0]],false,()->{});
- type.setOnClickListener(v->choose("Match by",kinds,i->{kind[0]=kinds[i];type.setText(kind[0]);if(i==0){cat[0]=0;target.setText(cats[0]);}}));
- target.setOnClickListener(v->{if(kind[0].equals("Trust"))toast("Trusted senders go to General");else choose("Category",cats,i->{cat[0]=i;target.setText(cats[i]);});});
- add(l,type);add(l,e);add(l,target);l.addView(label("Patterns are case insensitive. A changed value adds a new rule. Remove the old rule if you no longer need it.",14,SOFT));
- add(l,button("Preview matches",true,()->{JSONArray proposal=a(kind[0],e.getText().toString().trim(),cat[0]);invoke("validate","rule",proposal);d.dismiss();preview(proposal);}));
- if(r.length()>3)item(l,"Remove this rule",()->confirm("Remove rule",r.getString(1)+"\nExisting messages stay in place until reclassified.",()->{db.execSQL("DELETE FROM rules WHERE id=?",new Object[]{r.getLong(3)});d.dismiss();show();}));
- }
- void preview(JSONArray r){
- background(()->{StringBuilder samples=new StringBuilder();int changed=bulk(false,r,samples);runOnUiThread(()->{if(!active)return;LinearLayout l=sheet();Dialog d=popup("Review changes",l);
- if(r!=null)l.addView(label(r.optString(0)+"  →  "+cats[r.optInt(2)]+"\n"+r.optString(1),17,AQUA));
- l.addView(label("Reapplying all rules would move "+changed+" messages across categories, including archived items."+samples.toString(),15,INK));
- if(r!=null)item(l,"Save for future messages",()->{rule(r);d.dismiss();show();});
- add(l,button(r==null?"Reclassify history":"Save and reclassify",true,()->{d.dismiss();background(()->bulk(true,r)+" category changes");}));
- });return "Preview ready";});
- }
- void test(){LinearLayout l=sheet();EditText sender=field("Sender",""),message=field("Message to test","");add(l,sender);add(l,message);
- TextView answer=label("",17,AQUA);add(l,button("Run filter",true,()->{JSONObject call=(JSONObject)invoke("call","number",sender.getText().toString(),"rules",rules());String summary="Calls · "+call.getString("action")+" ("+call.getString("reason")+")";if(message.length()==0){answer.setText(summary);return;}JSONObject r=(JSONObject)invoke("classify","message",a(sender.getText().toString(),message.getText().toString()));answer.setText(summary+"\nTexts · "+r.getString("name")+"\n"+r.getString("reason"));}));add(l,answer);item(l,"Ask about this sample",()->help(a(sender.getText().toString(),message.getText().toString())));popup("Filter test",l);}
- void stats()throws Exception{
- Calendar today=Calendar.getInstance();today.set(Calendar.HOUR_OF_DAY,0);today.set(Calendar.MINUTE,0);today.set(Calendar.SECOND,0);today.set(Calendar.MILLISECOND,0);
- JSONArray rec=query("SELECT count(*),coalesce(sum(stamp>=?),0),coalesce(sum(category=4),0) FROM messages",""+today.getTimeInMillis()).getJSONArray(0);
- int total=rec.getInt(0);LinearLayout metrics=box(true);metrics.setBackground(surface(CARD,16));for(int i=0;i<3;i++){TextView t=label(rec.getInt(i)+"\n"+new String[]{"Total","Today","Junk"}[i],17,i==2?AQUA:INK);t.setGravity(Gravity.CENTER);weight(metrics,t);}add(body,metrics);
- int[] counts=new int[5];JSONArray countsBy=query("SELECT category,count(*) FROM messages GROUP BY category");for(int i=0;i<countsBy.length();i++){JSONArray m=countsBy.getJSONArray(i);counts[m.getInt(0)]=m.getInt(1);}
- for(int i=0;i<5;i++){LinearLayout line=box(false);line.addView(label(cats[i]+"     "+counts[i]+"    ·    "+(total==0?"—":String.format(Locale.US,"%.1f%%",100.0*counts[i]/total)),15,tint[i]));
- ProgressBar progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(Math.max(total,1));progress.setProgress(counts[i]);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(tint[i]));line.addView(progress,new LinearLayout.LayoutParams(-1,dp(7)));body.addView(line,new LinearLayout.LayoutParams(-1,0,1));}
- add(body,button("Missed junk reported    "+p.getInt("misses",0),false,()->help(null)));
- }
- boolean granted(String permission){return checkSelfPermission("android.permission."+permission)==0;}
- boolean listening(){return getSystemService(NotificationManager.class).isNotificationListenerAccessGranted(new ComponentName(this,Chats.class));}
- void setup(){LinearLayout l=sheet();Dialog d=popup("Message access",l);
- l.addView(label("Filter new SMS locally. You can try rules and examples before granting access. History and chats are optional.",15,SOFT));
- item(l,granted("RECEIVE_SMS")?"Incoming SMS enabled":"Enable incoming SMS",()->{d.dismiss();requestPermissions(new String[]{"android.permission.RECEIVE_SMS"},11);});
- item(l,"Notification permission & channels",()->{d.dismiss();if(Build.VERSION.SDK_INT>=33&&!granted("POST_NOTIFICATIONS"))requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},12);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
- item(l,"Area codes & calls",this::areas);item(l,"History & backup",this::data);item(l,"Chat apps & duplicate alerts",this::chats);item(l,"Models",this::modelsPanel);item(l,"Ask for setup help",()->help(null));}
- void settings(){LinearLayout l=sheet();popup("Settings",l);toggle(l,"attack","Under attack",false);toggle(l,"archive","Auto-archive new junk",false);
- item(l,"Area codes & calls",this::areas);item(l,"Message access",this::setup);item(l,"Default SMS app",this::smsRole);item(l,"Chat apps & duplicate alerts",this::chats);
- item(l,"Alert categories",()->{LinearLayout alerts=sheet();for(int i=0;i<5;i++)toggle(alerts,"alert"+i,cats[i],i!=4&&i!=1);popup("SMS alerts",alerts);});
- item(l,"Models",this::modelsPanel);item(l,"Data & history",this::data);item(l,"Diagnostics",this::diagnostics);}
- void chats(){LinearLayout l=sheet();popup("Notification access",l);
- l.addView(label("Android grants broad access. Only selected apps’ message notifications enter your Hub. Dismissal occurs after posting and may not prevent a sound.",14,SOFT));
- item(l,listening()?"Manage listener access":"Grant notification access",()->startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
- toggle(l,"dismiss","Dismiss all default SMS alerts",false);toggle(l,"mute","Dismiss suspected junk alerts",false);toggle(l,"hub","Hub · include chat notifications",false);
- item(l,"Select chat apps",()->{LinearLayout apps=sheet();popup("Chat sources",apps);PackageManager pm=getPackageManager();Set<String> seen=new HashSet<>();List<ResolveInfo> choices=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);choices.sort(new ResolveInfo.DisplayNameComparator(pm));
- for(ResolveInfo r:choices){String id=r.activityInfo.packageName;if(!seen.add(id)||id.equals(getPackageName())||id.equals(Telephony.Sms.getDefaultSmsPackage(this)))continue;toggle(apps,"app:"+id,r.loadLabel(pm).toString(),false);}});}
- void data(){LinearLayout l=sheet();popup("Data & history",l);
- item(l,"Import SMS inbox",()->{if(!granted("READ_SMS"))requestPermissions(new String[]{"android.permission.READ_SMS"},13);else background(()->history(this)+" messages added");});
- item(l,"Reclassify history",()->preview(null));item(l,"Archive",()->{nav("Archive");toast("Close Data to view Archive");});
- l.addView(label("CSV and configuration exports are readable. Encrypted backups include messages, rules and preferences. Keys stay on this device.",14,SOFT));
- item(l,"Export CSV",()->document(1));item(l,"Encrypted backup",()->password(2));item(l,"Merge backup",()->password(4));item(l,"Export configuration",()->document(3));}
- void password(int kind){LinearLayout l=sheet();Dialog d=popup("Backup password",l);EditText pass=field("Password","");pass.setInputType(129);add(l,pass);item(l,kind==4?"Merge messages, rules & settings":"Choose destination",()->{if(pass.length()==0)throw new Exception("Enter a password");pw=pass.getText().toString();d.dismiss();document(kind);});}
- void document(int kind){Intent pick=new Intent(kind==4?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(kind==1?"text/csv":kind==3?"application/json":kind==4?"*/*":"application/octet-stream");if(kind!=4)pick.putExtra(Intent.EXTRA_TITLE,"Message-Filter__"+(kind==1?"Messages":kind==2?"Backup":"Configuration")+"__"+new java.text.SimpleDateFormat("yyyy-MM-dd__HH-mm-ssZ",Locale.US).format(new Date())+(kind==1?".csv":kind==2?".mfb":".json"));startActivityForResult(pick,kind);}
- public void onActivityResult(int k,int result,Intent data){super.onActivityResult(k,result,data);if(k==21){show();return;}String password=pw;pw="";if(result!=RESULT_OK||data==null)return;Uri uri=data.getData();background(()->{if((k==2||k==4)&&password.isEmpty())throw new Exception("Re-enter the backup password");if(k==4)return Files.restore(this,uri,password)+" messages restored";Files.write(this,uri,k,password);return "Export saved";});}
- public void onRequestPermissionsResult(int code,String[] names,int[] results){super.onRequestPermissionsResult(code,names,results);if(results.length>0&&results[0]==0){if(code==13)background(()->history(this)+" messages added");else show();}else confirm("Permission unavailable","Open app permissions to enable this feature. Other tools remain available.",()->startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));}
- void diagnostics(){
- LinearLayout l=sheet();Dialog d=popup("Live configuration",l);TextView info=label("",15,INK);add(l,info);
- Runnable update=new Runnable(){public void run(){if(!d.isShowing())return;info.setText("Message filtering  ·  "+(on("auto")?"Device assisted":"Local rules")+"\n"+p.getAll().size()+" settings  ·  "+rules().length()+" rules\n"+Runtime.getRuntime().availableProcessors()+" CPU threads  ·  "+Build.SUPPORTED_ABIS[0]+"\nSMS permission    "+granted("RECEIVE_SMS")+"\nHistory access    "+granted("READ_SMS")+"\nNotification listener    "+listening()+"\nAlerts    "+getSystemService(NotificationManager.class).areNotificationsEnabled()+"\nDevice    "+(get("device").isEmpty()?"Unchecked":get("device"))+"\nLast issue    "+(get("last").isEmpty()?"None recorded":get("last")));info.postDelayed(this,1200);}};update.run();
- item(l,"Apply rules to history",()->preview(null));item(l,"Export configuration",()->document(3));}
- void modelsPanel(){
- LinearLayout l=sheet();popup("Models",l);
- TextView state=label(get("device").isEmpty()?"The system selects the available model.":get("device"),15,SOFT);add(l,state);
- for(boolean download:new boolean[]{false,true})item(l,download?"Download if available":"Check device model",()->{state.setText("Checking…");Core.models.execute(()->{try{String result=Models.status(this,download);p.edit().putString("device",result).apply();runOnUiThread(()->state.setText(result));}catch(Throwable e){runOnUiThread(()->state.setText("Device unavailable · "+e.getClass().getSimpleName()));}});});
- toggle(l,"auto","Device review on message open",false);
- l.addView(label("Provider keys are encrypted with the device keystore. Only a requested cloud review sends a question, selected text and any visible prior answer.",14,SOFT));
- for(String id:new String[]{"OpenAI","Anthropic"})item(l,id+"    "+get("model"+id),()->provider(id));
- }
- void provider(String id){LinearLayout l=sheet();Dialog d=popup(id,l);EditText model=field("Exact model ID",get("model"+id)),key=field(get("key"+id).isEmpty()?"API key":"Stored key · leave blank to keep","");key.setInputType(129);add(l,model);add(l,key);
- item(l,"Save",()->{String m=model.getText().toString().trim();if(m.isEmpty())throw new Exception("Enter the model ID");String k=key.getText().toString().trim();if(!k.isEmpty())Models.save(id,k);p.edit().putString("model"+id,m).apply();d.dismiss();toast("Model saved");});
- item(l,"Forget key",()->confirm("Forget credential","Remove the saved "+id+" key?",()->{p.edit().remove("key"+id).apply();d.dismiss();}));}
- void help(JSONArray m){
- LinearLayout l=sheet();Dialog d=popup(m==null?"Setup & advice":"Message review",l);
- String bodyText=m==null?"":m.optString(1);
- if(m!=null)l.addView(label(bodyText,14,SOFT));
- EditText question=field("What would you like to change?",m==null?"":"Is this spam? Explain and suggest a narrow rule.");add(l,question);
- TextView reply=label("",16,INK);reply.setTextIsSelectable(true);
- LinearLayout actions=box(false);String[] prior={""};int[] serial={0};
- LinearLayout options=box(true);
- weight(options,button("Guide",false,()->{serial[0]++;actions.removeAllViews();reply.setText((String)invoke("help","question",question.getText().toString()));prior[0]="";}));
- weight(options,button("Device",true,()->ask(d,m,question.getText().toString(),"Device","",reply,actions,serial,prior)));
- add(l,options);
- for(String id:new String[]{"OpenAI","Anthropic"})item(l,"Review with "+id,()->{
- if(get("model"+id).isEmpty()||get("key"+id).isEmpty()){provider(id);return;}
- String q=question.getText().toString(),prev=prior[0];
- confirm("Send to "+id+"?",get("model"+id)+"\n\n"+q+"\n"+bodyText+"\n"+prev,()->ask(d,m,q,id,prev,reply,actions,serial,prior));});
- add(l,reply);add(l,actions);
- item(l,"Save feature idea",()->{String note=question.getText().toString()+"\n"+reply.getText();if(note.trim().isEmpty())throw new Exception("Enter an idea");p.edit().putString("ideas",note+"\n\n"+get("ideas")).apply();toast("Saved locally");});
- item(l,"Saved ideas",()->text("Ideas",get("ideas").isEmpty()?"No saved ideas":get("ideas")));
- }
- void ask(Dialog d,JSONArray m,String q,String id,String prev,TextView reply,LinearLayout actions,int[] serial,String[] prior){
- int seq=++serial[0];actions.removeAllViews();reply.setText(id+" · reviewing…");Core.models.execute(()->{try{
- String prompt=(String)invoke("prompt","question",q,"body",m==null?"":m.getString(1),"prior",prev);
- String answer=id.equals("Device")?Models.local(this,prompt):Models.cloud(id,prompt);
- runOnUiThread(()->{if(!d.isShowing()||seq!=serial[0])return;prior[0]=answer;reply.setText(id+"\n"+answer);
- if(m!=null)try{JSONArray proposal=(JSONArray)invoke("proposal","message",m,"answer",answer);item(actions,"Review "+cats[proposal.getInt(2)]+" rule",()->editor(proposal));}catch(Exception ignored){item(actions,"Create a rule manually",()->editor(a("Phrase","",4)));}
- });
- }catch(Throwable e){runOnUiThread(()->{if(seq==serial[0])reply.setText(id+" unavailable · "+e.getClass().getSimpleName()+"\n"+(e instanceof java.io.IOException?e.getMessage():"Use Guide for offline help."));});}});
- }
+
+public class Panel extends Activity {
+  static final int BG = 0xff061321,
+      CARD = 0xff14263b,
+      EDGE = 0xff284159,
+      INK = 0xffeef5fc,
+      SOFT = 0xffaec2d8,
+      AQUA = 0xff6ddbf0;
+  static final int[] tint = {0xff97ccff, 0xffedc487, 0xffb9afff, 0xff83e4c1, 0xffffa6a5};
+  LinearLayout root, body;
+  String page = "Inbox", filter = "", thread = "", threadSource = "", search = "", pw = "";
+  int offset = 0;
+  boolean active = false;
+
+  interface Task {
+    void run() throws Exception;
+  }
+
+  interface Job {
+    String run() throws Exception;
+  }
+
+  void safe(Task t) {
+    try {
+      t.run();
+    } catch (Exception e) {
+      toast(e.getMessage());
+    }
+  }
+
+  void toast(String msg) {
+    Toast.makeText(this, msg == null ? "Unavailable" : msg, Toast.LENGTH_LONG).show();
+  }
+
+  void background(Job job) {
+    toast("Working…");
+    io.execute(
+        () -> {
+          try {
+            String msg = job.run();
+            runOnUiThread(
+                () -> {
+                  if (!isDestroyed()) {
+                    show();
+                    toast(msg);
+                  }
+                });
+          } catch (Exception e) {
+            error(this, e);
+            runOnUiThread(() -> toast(e.toString()));
+          }
+        });
+  }
+
+  int dp(int x) {
+    return Math.round(x * getResources().getDisplayMetrics().density);
+  }
+
+  LinearLayout box(boolean horizontal) {
+    LinearLayout l = new LinearLayout(this);
+    l.setOrientation(horizontal ? 0 : 1);
+    l.setGravity(horizontal ? Gravity.CENTER_VERTICAL : Gravity.START);
+    return l;
+  }
+
+  GradientDrawable surface(int fill, int radius) {
+    GradientDrawable d = new GradientDrawable();
+    d.setCornerRadius(dp(radius));
+    d.setColor(fill);
+    d.setStroke(dp(1), fill == AQUA ? AQUA : EDGE);
+    return d;
+  }
+
+  TextView label(String t, int size, int color) {
+    TextView v = new TextView(this);
+    v.setText(t);
+    v.setTextSize(size);
+    v.setTextColor(color);
+    v.setPadding(dp(8), dp(5), dp(8), dp(5));
+    v.setLineSpacing(dp(2), 1);
+    return v;
+  }
+
+  TextView button(String name, boolean chosen, Task fn) {
+    TextView b = label(name, 14, chosen ? BG : INK);
+    b.setTypeface(Typeface.DEFAULT_BOLD);
+    b.setMinHeight(dp(46));
+    b.setGravity(Gravity.CENTER);
+    b.setBackground(
+        new RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x446ddbf0),
+            surface(chosen ? AQUA : CARD, 22),
+            null));
+    b.setOnClickListener(v -> safe(fn));
+    b.setFocusable(true);
+    return b;
+  }
+
+  void weight(LinearLayout parent, View view) {
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1);
+    lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+    parent.addView(view, lp);
+  }
+
+  void add(LinearLayout parent, View view) {
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+    lp.setMargins(dp(2), dp(3), dp(2), dp(3));
+    parent.addView(view, lp);
+  }
+
+  void item(LinearLayout l, String title, Task fn) {
+    add(l, button(title, false, fn));
+  }
+
+  EditText field(String hint, String value) {
+    EditText e = new EditText(this);
+    e.setHint(hint);
+    e.setText(value);
+    e.setHintTextColor(SOFT);
+    e.setTextColor(INK);
+    e.setTextSize(16);
+    e.setMaxLines(6);
+    e.setMinHeight(dp(50));
+    e.setBackground(surface(BG, 15));
+    e.setPadding(dp(12), dp(10), dp(12), dp(10));
+    return e;
+  }
+
+  void toggle(LinearLayout l, String key, String title, boolean def) {
+    Switch sw = new Switch(this);
+    sw.setText(title);
+    sw.setTextColor(INK);
+    sw.setTextSize(16);
+    sw.setMinHeight(dp(48));
+    sw.setChecked(p.getBoolean(key, def));
+    sw.setOnCheckedChangeListener(
+        (v, b) -> {
+          p.edit().putBoolean(key, b).apply();
+          show();
+        });
+    add(l, sw);
+  }
+
+  LinearLayout sheet() {
+    LinearLayout l = box(false);
+    l.setPadding(dp(16), dp(15), dp(16), dp(16));
+    l.setBackground(surface(BG, 18));
+    return l;
+  }
+
+  Dialog popup(String name, LinearLayout l) {
+    Dialog d = new Dialog(this);
+    d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+    LinearLayout top = box(true);
+    TextView title = label(name, 20, INK);
+    title.setTypeface(Typeface.DEFAULT_BOLD);
+    weight(top, title);
+    top.addView(button(" Close ", false, d::dismiss));
+    l.addView(top, 0);
+    ScrollView sc = new ScrollView(this);
+    sc.addView(l);
+    d.setContentView(sc);
+    d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+    d.show();
+    d.getWindow()
+        .setLayout(Math.min(dp(550), getResources().getDisplayMetrics().widthPixels - dp(22)), -2);
+    return d;
+  }
+
+  void text(String title, String msg) {
+    LinearLayout l = sheet();
+    TextView t = label(msg, 16, INK);
+    t.setTextIsSelectable(true);
+    l.addView(t);
+    popup(title, l);
+  }
+
+  void choose(String title, String[] names, java.util.function.IntConsumer f) {
+    LinearLayout l = sheet();
+    Dialog d = popup(title, l);
+    for (int i = 0; i < names.length; i++) {
+      int n = i;
+      item(
+          l,
+          names[i],
+          () -> {
+            d.dismiss();
+            f.accept(n);
+          });
+    }
+  }
+
+  void confirm(String name, String message, Task action) {
+    LinearLayout l = sheet();
+    l.addView(label(message, 16, INK));
+    Dialog d = popup(name, l);
+    add(
+        l,
+        button(
+            "Apply",
+            true,
+            () -> {
+              d.dismiss();
+              action.run();
+            }));
+  }
+
+  BroadcastReceiver receiver =
+      new BroadcastReceiver() {
+        public void onReceive(Context c, Intent i) {
+          show();
+        }
+      };
+
+  public void onCreate(Bundle state) {
+    super.onCreate(state);
+    init(this);
+    getWindow().setStatusBarColor(BG);
+    getWindow().setNavigationBarColor(BG);
+    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    root = box(false);
+    root.setBackgroundColor(BG);
+    root.setPadding(dp(12), dp(6), dp(12), dp(8));
+    if (Build.VERSION.SDK_INT >= 35)
+      root.setOnApplyWindowInsetsListener(
+          (v, w) -> {
+            android.graphics.Insets in =
+                w.getInsets(
+                    WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout()
+                        | WindowInsets.Type.ime());
+            v.setPadding(in.left + dp(12), in.top + dp(6), in.right + dp(12), in.bottom + dp(8));
+            return w;
+          });
+    setContentView(root);
+    if (state != null) {
+      page = state.getString("page", "Inbox");
+      filter = state.getString("filter", "");
+      offset = state.getInt("offset");
+      search = state.getString("search", "");
+    }
+    long id = this instanceof Notice ? getIntent().getLongExtra("row", -1) : -1;
+    if (id > 0 && state == null) safe(() -> detail(id));
+    else if (Intent.ACTION_SENDTO.equals(getIntent().getAction())
+        && getIntent().getData() != null) {
+      String addr = getIntent().getData().getSchemeSpecificPart().split("\\?", -1)[0];
+      compose(addr, getIntent().getStringExtra("sms_body"));
+    } else if (!on("intro")) {
+      p.edit().putBoolean("intro", true).apply();
+      setup();
+    }
+  }
+
+  public void onSaveInstanceState(Bundle b) {
+    super.onSaveInstanceState(b);
+    b.putString("page", page);
+    b.putString("filter", filter);
+    b.putString("search", search);
+    b.putInt("offset", offset);
+  }
+
+  public void onResume() {
+    super.onResume();
+    active = true;
+    IntentFilter f = new IntentFilter("local.filter.UPDATE");
+    if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
+    else registerReceiver(receiver, f);
+    show();
+  }
+
+  public void onPause() {
+    active = false;
+    unregisterReceiver(receiver);
+    super.onPause();
+  }
+
+  public void onBackPressed() {
+    if (!thread.isEmpty() || !filter.isEmpty() || !search.isEmpty() || !page.equals("Inbox"))
+      nav("Inbox");
+    else super.onBackPressed();
+  }
+
+  void smsRole() {
+    android.app.role.RoleManager rm = getSystemService(android.app.role.RoleManager.class);
+    if (!rm.isRoleAvailable(android.app.role.RoleManager.ROLE_SMS)) {
+      toast("No SMS role on this device");
+      return;
+    }
+    if (Delivery.primary(this)) {
+      startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+      return;
+    }
+    confirm(
+        "Default SMS app",
+        "Receive and send SMS here. This mode handles text messages only. MMS attachments and RCS"
+            + " are not supported. Keep your current default for multimedia messaging.",
+        () ->
+            startActivityForResult(
+                rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_SMS), 21));
+  }
+
+  void compose(String to, String draft) {
+    LinearLayout l = sheet();
+    Dialog d = popup("New SMS", l);
+    EditText recipient = field("Phone number", to), message = field("Message", draft);
+    recipient.setInputType(3);
+    add(l, recipient);
+    add(l, message);
+    item(
+        l,
+        Delivery.primary(this) ? "Review SMS" : "Open SMS app",
+        () -> {
+          String n = recipient.getText().toString().trim(), b = message.getText().toString();
+          if (!Delivery.primary(this)) {
+            startActivity(
+                new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", n, null))
+                    .putExtra("sms_body", b));
+            return;
+          }
+          if (!granted("SEND_SMS")) {
+            requestPermissions(new String[] {"android.permission.SEND_SMS"}, 22);
+            return;
+          }
+          confirm(
+              "Send to " + n + "?",
+              b + "\n\nCarrier charges may apply.",
+              () -> {
+                Delivery.send(this, n, b);
+                d.dismiss();
+                nav("Inbox");
+              });
+        });
+  }
+
+  void nav(String where) {
+    page = where;
+    offset = 0;
+    filter = search = thread = threadSource = "";
+    show();
+  }
+
+  void show() {
+    if (root == null || isDestroyed()) return;
+    root.removeAllViews();
+    LinearLayout top = box(true);
+    top.addView(button(" Menu ", false, this::menu));
+    TextView title = label(thread.isEmpty() ? page : thread, 21, INK);
+    title.setSingleLine();
+    title.setEllipsize(TextUtils.TruncateAt.END);
+    title.setTypeface(Typeface.DEFAULT_BOLD);
+    weight(top, title);
+    top.addView(button(" Settings ", false, this::settings));
+    add(root, top);
+    body = box(false);
+    root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout nav = box(true);
+    for (String key : new String[] {"Inbox", "Junk", "Stats", "Rules"})
+      weight(nav, button(key, page.equals(key), () -> nav(key)));
+    add(root, nav);
+    LinearLayout bottom = box(true);
+    bottom.setBackground(surface(BG, 28));
+    bottom.addView(button(" Test ", false, this::test));
+    weight(bottom, button("Ask about filtering", true, () -> help(null)));
+    add(root, bottom);
+    LinearLayout current = body;
+    current.post(
+        () -> {
+          if (current != body) return;
+          safe(
+              () -> {
+                if (page.equals("Stats")) stats();
+                else if (page.equals("Rules")) rulesPage();
+                else inbox();
+              });
+        });
+  }
+
+  void menu() {
+    choose(
+        "Workspace",
+        new String[] {
+          "Inbox",
+          "Junk",
+          "Archive",
+          "Stats",
+          "Rules",
+          "Data",
+          "Models",
+          "Diagnostics",
+          "Setup",
+          "New SMS",
+          "Default SMS app"
+        },
+        i -> {
+          switch (i) {
+            case 5:
+              data();
+              break;
+            case 6:
+              modelsPanel();
+              break;
+            case 7:
+              diagnostics();
+              break;
+            case 8:
+              setup();
+              break;
+            case 9:
+              compose("", "");
+              break;
+            case 10:
+              smsRole();
+              break;
+            default:
+              nav(new String[] {"Inbox", "Junk", "Archive", "Stats", "Rules"}[i]);
+          }
+        });
+  }
+
+  int capacity(int row) {
+    return Math.max(
+        1,
+        (body.getHeight() - dp(120))
+            / (int) (dp(row) * Math.max(1, getResources().getConfiguration().fontScale)));
+  }
+
+  void pager(int count, int size) {
+    LinearLayout bar = box(true);
+    TextView prev =
+        button(
+            "Back",
+            false,
+            () -> {
+              offset = Math.max(0, offset - size);
+              show();
+            });
+    prev.setEnabled(offset > 0);
+    prev.setAlpha(offset > 0 ? 1f : .4f);
+    weight(bar, prev);
+    TextView c =
+        label(
+            count == 0 ? "0" : (offset + 1) + "–" + Math.min(count, offset + size) + " / " + count,
+            12,
+            SOFT);
+    c.setGravity(Gravity.CENTER);
+    weight(bar, c);
+    TextView next =
+        button(
+            "Next",
+            false,
+            () -> {
+              offset += size;
+              show();
+            });
+    next.setEnabled(count > offset + size);
+    next.setAlpha(next.isEnabled() ? 1f : .4f);
+    weight(bar, next);
+    add(body, bar);
+  }
+
+  void inbox() throws Exception {
+    LinearLayout controls = box(true);
+    weight(
+        controls, button(filter.isEmpty() ? "Filters" : filter, !filter.isEmpty(), this::filters));
+    weight(
+        controls,
+        button(
+            search.isEmpty() ? "Search" : "Clear",
+            !search.isEmpty(),
+            () -> {
+              if (!search.isEmpty()) {
+                search = "";
+                offset = 0;
+                show();
+                return;
+              }
+              LinearLayout l = sheet();
+              EditText e = field("Sender or message", "");
+              add(l, e);
+              Dialog d = popup("Search", l);
+              item(
+                  l,
+                  "Search",
+                  () -> {
+                    search = e.getText().toString().trim();
+                    offset = 0;
+                    d.dismiss();
+                    show();
+                  });
+            }));
+    weight(
+        controls,
+        button(
+            !thread.isEmpty() ? "Return" : on("group") ? "Threads" : "Singles",
+            on("group"),
+            () -> {
+              if (!thread.isEmpty()) thread = threadSource = "";
+              else p.edit().putBoolean("group", !on("group")).apply();
+              offset = 0;
+              show();
+            }));
+    add(body, controls);
+    String where = "archived=" + (page.equals("Archive") ? 1 : 0);
+    List<String> args = new ArrayList<>();
+    if (page.equals("Junk")) where += " AND category=4";
+    else if (page.equals("Inbox")) where += " AND category!=4";
+    if (!on("hub") || get("source").equals("SMS")) where += " AND source IN ('SMS','Sent')";
+    else if (get("source").equals("Chats")) where += " AND source NOT IN ('SMS','Sent')";
+    if (!filter.isEmpty()) {
+      if (filter.equals("Unread")) where += " AND seen=0";
+      else where += " AND category=" + Arrays.asList(cats).indexOf(filter);
+    }
+    if (!thread.isEmpty()) {
+      where += " AND sender=? AND (CASE WHEN source='Sent' THEN 'SMS' ELSE source END)=?";
+      args.add(thread);
+      args.add(threadSource.equals("Sent") ? "SMS" : threadSource);
+    }
+    if (!search.isEmpty()) {
+      where += " AND (instr(lower(sender),lower(?))>0 OR instr(lower(body),lower(?))>0)";
+      args.add(search);
+      args.add(search);
+    }
+    boolean group = on("group") && thread.isEmpty();
+    String sql = " FROM messages WHERE " + where;
+    String[] params = args.toArray(new String[0]);
+    String conversation = "CASE WHEN source='Sent' THEN 'SMS' ELSE source END";
+    int count =
+        query(
+                "SELECT count(*) FROM (SELECT 1"
+                    + sql
+                    + (group ? " GROUP BY sender," + conversation : "")
+                    + ")",
+                params)
+            .getJSONArray(0)
+            .getInt(0);
+    int size = capacity(102);
+    if (offset >= count) offset = 0;
+    String q =
+        group
+            ? "SELECT "
+                + cols
+                + ",count(*),max(printf('%020d:%020d',stamp,id))"
+                + sql
+                + " GROUP BY sender,"
+                + conversation
+            : "SELECT " + cols + ",1" + sql;
+    JSONArray rows =
+        query(q + " ORDER BY stamp DESC,id DESC LIMIT " + size + " OFFSET " + offset, params);
+    LinearLayout list = box(false);
+    body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+    if (count == 0) {
+      list.setGravity(Gravity.CENTER);
+      TextView info =
+          label(
+              !granted("RECEIVE_SMS")
+                  ? "Incoming SMS is off"
+                  : page.equals("Junk") ? "No junk here" : "No matching messages",
+              21,
+              INK);
+      list.addView(info);
+      list.addView(
+          label(
+              !granted("RECEIVE_SMS")
+                  ? "Grant access to filter new texts."
+                  : "Try another filter or import previous texts.",
+              14,
+              SOFT));
+      list.addView(
+          button(
+              "  " + (!granted("RECEIVE_SMS") ? "Set up access" : "Data & history") + "  ",
+              true,
+              () -> {
+                if (!granted("RECEIVE_SMS")) setup();
+                else data();
+              }));
+    }
+    for (int i = 0; i < rows.length(); i++) {
+      JSONArray m = rows.getJSONArray(i);
+      int cat = m.getInt(2);
+      long id = m.getLong(8);
+      String sender = m.getString(0), source = m.getString(4);
+      int n = m.getInt(9);
+      LinearLayout card = box(false);
+      card.setPadding(dp(5), dp(3), dp(5), dp(3));
+      card.setBackground(surface(CARD, 16));
+      LinearLayout line = box(true);
+      TextView who =
+          label((m.getInt(6) == 0 ? "•  " : "") + sender + (n > 1 ? "  (" + n + ")" : ""), 16, INK);
+      who.setSingleLine();
+      who.setEllipsize(TextUtils.TruncateAt.END);
+      who.setTypeface(Typeface.DEFAULT_BOLD);
+      weight(line, who);
+      line.addView(label(cats[cat], 13, tint[cat]));
+      card.addView(line);
+      TextView sample = label(m.getString(1), 14, SOFT);
+      sample.setSingleLine();
+      sample.setEllipsize(TextUtils.TruncateAt.END);
+      card.addView(sample);
+      TextView time =
+          label(
+              DateFormat.getDateTimeInstance(3, 3).format(new Date(m.getLong(3)))
+                  + "   ·   "
+                  + source,
+              11,
+              SOFT);
+      time.setSingleLine();
+      time.setPadding(dp(8), 0, dp(8), dp(3));
+      card.addView(time);
+      card.setFocusable(true);
+      card.setOnClickListener(
+          v ->
+              safe(
+                  () -> {
+                    if (n > 1) {
+                      thread = sender;
+                      threadSource = source;
+                      offset = 0;
+                      show();
+                    } else detail(id);
+                  }));
+      add(list, card);
+    }
+    pager(count, size);
+  }
+
+  void filters() {
+    LinearLayout l = sheet();
+    Dialog d = popup("Filters", l);
+    for (String f :
+        new String[] {
+          "All", "Unread", "General", "Promotion", "Notification", "Transaction", "Junk"
+        }) {
+      if (page.equals("Junk") && Arrays.asList(cats).contains(f)) continue;
+      item(
+          l,
+          f,
+          () -> {
+            if (f.equals("Junk") && page.equals("Inbox")) page = "Junk";
+            filter = f.equals("All") ? "" : f;
+            offset = 0;
+            d.dismiss();
+            show();
+          });
+    }
+    if (on("hub"))
+      for (String f : new String[] {"Both", "SMS", "Chats"})
+        add(
+            l,
+            button(
+                f,
+                get("source").equals(f),
+                () -> {
+                  p.edit().putString("source", f).apply();
+                  offset = 0;
+                  d.dismiss();
+                  show();
+                }));
+  }
+
+  void detail(long id) throws Exception {
+    JSONArray m = row(id);
+    String sender = m.getString(0), src = m.getString(4);
+    int cat = m.getInt(2);
+    Core.mark(this, id, true);
+    getSystemService(NotificationManager.class).cancel((int) id);
+    LinearLayout l = sheet();
+    Dialog d = popup(sender, l);
+    d.setOnDismissListener(x -> show());
+    l.addView(label(cats[cat] + "  ·  " + m.getString(5), 14, tint[cat]));
+    l.addView(label(src + "  ·  " + new Date(m.getLong(3)), 12, SOFT));
+    TextView msg = label(m.getString(1), 18, INK);
+    msg.setTextIsSelectable(true);
+    add(l, msg);
+    item(
+        l,
+        "Open conversation",
+        () -> {
+          if ((src.equals("SMS") || src.equals("Sent")) && Delivery.primary(this)) {
+            compose(sender, "");
+            return;
+          }
+          Intent in =
+              (src.equals("SMS") || src.equals("Sent"))
+                  ? new Intent(Intent.ACTION_SENDTO, Uri.fromParts("smsto", sender, null))
+                  : getPackageManager().getLaunchIntentForPackage(src);
+          if (in == null) throw new Exception("Messaging app unavailable");
+          startActivity(in);
+        });
+    item(
+        l,
+        "Correct category",
+        () ->
+            choose(
+                "Remember similar wording",
+                cats,
+                k ->
+                    safe(
+                        () -> {
+                          JSONArray learn =
+                              (JSONArray) invoke("learn", "message", a(sender, m.getString(1), k));
+                          db.beginTransaction();
+                          try {
+                            if (!learn.getString(1).isEmpty()) rule(learn);
+                            db.execSQL(
+                                "UPDATE messages SET category=?,reason='Your correction',archived=0"
+                                    + " WHERE id=?",
+                                new Object[] {k, id});
+                            db.setTransactionSuccessful();
+                          } finally {
+                            db.endTransaction();
+                          }
+                          if (k == 4 && cat != 4)
+                            p.edit().putInt("misses", p.getInt("misses", 0) + 1).apply();
+                          d.dismiss();
+                          toast("Correction saved");
+                        })));
+    LinearLayout choices = box(true);
+    weight(choices, button("Trust", false, () -> preview(a("Trust", sender, 0))));
+    weight(choices, button("Block sender", false, () -> preview(a("Sender", sender, 4))));
+    add(l, choices);
+    item(
+        l,
+        "Suggest rule",
+        () -> {
+          JSONArray r =
+              (JSONArray)
+                  invoke(
+                      "suggest",
+                      "message",
+                      m,
+                      "rows",
+                      query(
+                          "SELECT sender,body,category FROM messages ORDER BY stamp DESC LIMIT"
+                              + " 500"));
+          editor(r);
+        });
+    item(l, "Ask about this message", () -> help(m));
+    if (on("auto") && !src.equals("Sent")) {
+      TextView review = label("", 15, AQUA);
+      add(l, review);
+      LinearLayout actions = box(false);
+      add(l, actions);
+      ask(
+          d,
+          m,
+          "Review this message for spam or fraud.",
+          "Device",
+          "",
+          review,
+          actions,
+          new int[] {0},
+          new String[] {""});
+    }
+    JSONArray held = query("SELECT subscription FROM local_sms WHERE message_id=?", "" + id);
+    if (held.length() > 0)
+      item(
+          l,
+          "Copy to system SMS inbox",
+          () -> {
+            if (!Delivery.primary(this))
+              throw new Exception("Only the default SMS app can write to the system inbox");
+            Delivery.incoming(
+                this, sender, m.getString(1), m.getLong(3), held.getJSONArray(0).getInt(0));
+            db.execSQL("DELETE FROM local_sms WHERE message_id=?", new Object[] {id});
+            d.dismiss();
+            toast("Saved to system inbox");
+          });
+    boolean archived = m.getInt(7) == 1;
+    item(
+        l,
+        archived ? "Restore" : "Archive",
+        () -> {
+          db.execSQL(
+              "UPDATE messages SET archived=? WHERE id=?", new Object[] {archived ? 0 : 1, id});
+          d.dismiss();
+        });
+    item(
+        l,
+        "Mark unread",
+        () -> {
+          Core.mark(this, id, false);
+          d.dismiss();
+        });
+  }
+
+  static final String[] textArea = {"Allow", "Sales risk", "Block"};
+  static final String[] callArea = {"Ring", "Silence", "Reject"};
+
+  void areaHistory(Dialog parent) {
+    background(
+        () -> {
+          JSONArray rows =
+              query(
+                  "SELECT sender,body FROM messages WHERE source='SMS' ORDER BY stamp DESC LIMIT"
+                      + " 1500");
+          JSONArray result = (JSONArray) invoke("areas", "rows", rows);
+          runOnUiThread(
+              () -> {
+                if (!active || !parent.isShowing()) return;
+                LinearLayout l = sheet();
+                Dialog d = popup("Area history", l);
+                l.addView(
+                    label(
+                        "Last "
+                            + rows.length()
+                            + " texts · sorted by junk and sales before applying area rules. Tap a"
+                            + " code to review its policy.",
+                        14,
+                        SOFT));
+                if (result.length() == 0)
+                  l.addView(label("No eligible phone numbers in the inbox yet.", 16, INK));
+                for (int i = 0; i < result.length(); i++) {
+                  JSONObject group = result.optJSONObject(i);
+                  String code = group.optString("code");
+                  item(
+                      l,
+                      code
+                          + "    ·    "
+                          + group.optInt("texts")
+                          + " texts from "
+                          + group.optInt("numbers")
+                          + " numbers\n"
+                          + group.optInt("junk")
+                          + " junk     "
+                          + group.optInt("sales")
+                          + " sales     "
+                          + group.optInt("other")
+                          + " other",
+                      () -> {
+                        JSONArray prefs =
+                            query(
+                                "SELECT kind,category FROM rules WHERE kind IN ('Area','Calls') AND"
+                                    + " value=?",
+                                code);
+                        int sms = 0, calls = 0;
+                        for (int j = 0; j < prefs.length(); j++) {
+                          JSONArray pref = prefs.getJSONArray(j);
+                          int n = pref.getInt(1);
+                          if (pref.getString(0).equals("Area")) sms = n == 4 ? 2 : n;
+                          else calls = n;
+                        }
+                        d.dismiss();
+                        areaEdit(parent, code, sms, calls);
+                      });
+                }
+              });
+          return "Area history calculated locally";
+        });
+  }
+
+  void areas() throws Exception {
+    LinearLayout l = sheet();
+    Dialog dialog = popup("Area codes", l);
+    android.app.role.RoleManager manager = getSystemService(android.app.role.RoleManager.class);
+    String role = android.app.role.RoleManager.ROLE_CALL_SCREENING;
+    boolean enabled = manager.isRoleHeld(role);
+    l.addView(
+        label(
+            "All texts still run through content filters. Allow keeps the result. Sales risk moves"
+                + " only ordinary unmatched texts to Promotion. Block sends texts to Junk and"
+                + " preserves the content verdict.",
+            14,
+            SOFT));
+    add(l, button("Add area code", true, () -> areaEdit(dialog, "", 0, 0)));
+    item(l, "Review area history", () -> areaHistory(dialog));
+    JSONArray view =
+        query(
+            "SELECT value,max(CASE WHEN kind='Area' THEN category ELSE 0 END),max(CASE WHEN"
+                + " kind='Calls' THEN category ELSE 0 END) FROM rules WHERE kind IN"
+                + " ('Area','Calls') GROUP BY value ORDER BY value");
+    for (int i = 0; i < view.length(); i++) {
+      JSONArray row = view.getJSONArray(i);
+      String code = row.getString(0);
+      int sms = row.getInt(1) == 4 ? 2 : row.getInt(1), call = row.getInt(2);
+      item(
+          l,
+          code + "     " + textArea[sms] + "    /    " + callArea[call],
+          () -> areaEdit(dialog, code, sms, call));
+    }
+    l.addView(
+        label(
+            "Incoming calls  ·  "
+                + (enabled ? "Screening enabled" : "Screening off")
+                + "\n"
+                + "Saved contacts normally bypass Android screening. Failed caller verification"
+                + " silences otherwise ringing calls. Exact trusted numbers always ring.",
+            14,
+            SOFT));
+    item(
+        l,
+        enabled ? "Manage screening" : "Enable call screening",
+        () -> {
+          if (!manager.isRoleAvailable(role))
+            throw new Exception("Call screening is unavailable on this device");
+          dialog.dismiss();
+          startActivityForResult(
+              enabled
+                  ? new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                  : manager.createRequestRoleIntent(role),
+              21);
+        });
+    item(l, "Test a number", this::test);
+    if (!get("lastCall").isEmpty()) l.addView(label("Last decision\n" + get("lastCall"), 13, SOFT));
+  }
+
+  void areaEdit(Dialog parent, String code, int sms, int calls) {
+    LinearLayout l = sheet();
+    Dialog d = popup("Area rule", l);
+    EditText e = field("Three digits", code);
+    e.setInputType(InputType.TYPE_CLASS_NUMBER);
+    e.setEnabled(code.isEmpty());
+    add(l, e);
+    int[] values = {sms, calls};
+    for (int i = 0; i < 2; i++) {
+      int index = i;
+      String[] names = i == 0 ? textArea : callArea;
+      l.addView(label(i == 0 ? "Texts" : "Calls", 16, AQUA));
+      LinearLayout line = box(true);
+      for (int n = 0; n < 3; n++) {
+        int val = n;
+        weight(
+            line,
+            button(
+                names[n],
+                values[i] == n,
+                () -> {
+                  values[index] = val;
+                  for (int k = 0; k < 3; k++) {
+                    TextView t = (TextView) line.getChildAt(k);
+                    t.setTextColor(k == val ? BG : INK);
+                    t.setBackground(surface(k == val ? AQUA : CARD, 22));
+                  }
+                }));
+      }
+      add(l, line);
+    }
+    add(
+        l,
+        button(
+            "Save area rule",
+            true,
+            () -> {
+              String digits = e.getText().toString();
+              JSONArray text = a("Area", digits, values[0] == 2 ? 4 : values[0]),
+                  call = a("Calls", digits, values[1]);
+              invoke("validate", "rule", text);
+              invoke("validate", "rule", call);
+              db.beginTransaction();
+              try {
+                rule(text);
+                rule(call);
+                db.setTransactionSuccessful();
+              } finally {
+                db.endTransaction();
+              }
+              d.dismiss();
+              parent.dismiss();
+              show();
+              areas();
+              toast("Saved for new messages and calls");
+            }));
+    item(
+        l,
+        "Preview text changes",
+        () -> previewArea(a("Area", e.getText().toString(), values[0] == 2 ? 4 : values[0])));
+    if (!code.isEmpty()
+        && query("SELECT 1 FROM rules WHERE kind IN ('Area','Calls') AND value=?", code).length()
+            > 0)
+      item(
+          l,
+          "Remove " + code,
+          () ->
+              confirm(
+                  "Remove " + code + "?",
+                  "Remove the area preferences for both calls and texts. Regular filters stay"
+                      + " active.",
+                  () -> {
+                    db.execSQL(
+                        "DELETE FROM rules WHERE value=? AND kind IN ('Area','Calls')",
+                        new Object[] {code});
+                    d.dismiss();
+                    parent.dismiss();
+                    show();
+                    areas();
+                  }));
+  }
+
+  void previewArea(JSONArray rule) throws Exception {
+    invoke("validate", "rule", rule);
+    background(
+        () -> {
+          StringBuilder samples = new StringBuilder();
+          int n = bulk(false, rule, samples);
+          runOnUiThread(
+              () -> {
+                if (active) text("Area preview", n + " changes on reclassification" + samples);
+              });
+          return "Preview ready";
+        });
+  }
+
+  void rulesPage() throws Exception {
+    LinearLayout row = box(true);
+    weight(row, button("Add rule", true, () -> editor(a("Phrase", "", 4))));
+    weight(row, button("Area codes", false, this::areas));
+    weight(row, button("Reclassify", false, () -> preview(null)));
+    add(body, row);
+    JSONArray rs =
+        query(
+            "SELECT kind,value,category,id FROM rules WHERE kind NOT IN ('Area','Calls') ORDER BY"
+                + " id DESC");
+    int size = capacity(79);
+    if (offset >= rs.length()) offset = 0;
+    LinearLayout list = box(false);
+    body.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+    if (rs.length() == 0) {
+      list.setGravity(Gravity.CENTER);
+      list.addView(label("No personal rules yet", 20, INK));
+      list.addView(
+          label(
+              "Trust a sender, match a phrase or use a pattern. Trust and sender rules take"
+                  + " priority over phrases. Area rules retain the content verdict.",
+              15,
+              SOFT));
+    }
+    for (int i = offset; i < Math.min(rs.length(), offset + size); i++) {
+      JSONArray r = rs.getJSONArray(i);
+      int k = r.getInt(2);
+      TextView t =
+          button(
+              r.getString(0) + "    ·    " + cats[k] + "\n" + r.getString(1),
+              false,
+              () -> editor(r));
+      t.setMaxLines(2);
+      t.setEllipsize(TextUtils.TruncateAt.END);
+      t.setTextColor(tint[k]);
+      t.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+      t.setPadding(dp(18), dp(9), dp(18), dp(9));
+      add(list, t);
+    }
+    pager(rs.length(), size);
+  }
+
+  void editor(JSONArray r) throws Exception {
+    LinearLayout l = sheet();
+    Dialog d = popup("Rule", l);
+    String[] kind = {r.getString(0)};
+    int[] cat = {r.getInt(2)};
+    EditText e = field("Sender, phrase or regex", r.getString(1));
+    String[] kinds = {"Trust", "Sender", "Phrase", "Pattern"};
+    TextView type = button(kind[0], false, () -> {}),
+        target = button(cats[cat[0]], false, () -> {});
+    type.setOnClickListener(
+        v ->
+            choose(
+                "Match by",
+                kinds,
+                i -> {
+                  kind[0] = kinds[i];
+                  type.setText(kind[0]);
+                  if (i == 0) {
+                    cat[0] = 0;
+                    target.setText(cats[0]);
+                  }
+                }));
+    target.setOnClickListener(
+        v -> {
+          if (kind[0].equals("Trust")) toast("Trusted senders go to General");
+          else
+            choose(
+                "Category",
+                cats,
+                i -> {
+                  cat[0] = i;
+                  target.setText(cats[i]);
+                });
+        });
+    add(l, type);
+    add(l, e);
+    add(l, target);
+    l.addView(
+        label(
+            "Patterns are case insensitive. A changed value adds a new rule. Remove the old rule if"
+                + " you no longer need it.",
+            14,
+            SOFT));
+    add(
+        l,
+        button(
+            "Preview matches",
+            true,
+            () -> {
+              JSONArray proposal = a(kind[0], e.getText().toString().trim(), cat[0]);
+              invoke("validate", "rule", proposal);
+              d.dismiss();
+              preview(proposal);
+            }));
+    if (r.length() > 3)
+      item(
+          l,
+          "Remove this rule",
+          () ->
+              confirm(
+                  "Remove rule",
+                  r.getString(1) + "\nExisting messages stay in place until reclassified.",
+                  () -> {
+                    db.execSQL("DELETE FROM rules WHERE id=?", new Object[] {r.getLong(3)});
+                    d.dismiss();
+                    show();
+                  }));
+  }
+
+  void preview(JSONArray r) {
+    background(
+        () -> {
+          StringBuilder samples = new StringBuilder();
+          int changed = bulk(false, r, samples);
+          runOnUiThread(
+              () -> {
+                if (!active) return;
+                LinearLayout l = sheet();
+                Dialog d = popup("Review changes", l);
+                if (r != null)
+                  l.addView(
+                      label(
+                          r.optString(0) + "  →  " + cats[r.optInt(2)] + "\n" + r.optString(1),
+                          17,
+                          AQUA));
+                l.addView(
+                    label(
+                        "Reapplying all rules would move "
+                            + changed
+                            + " messages across categories, including archived items."
+                            + samples.toString(),
+                        15,
+                        INK));
+                if (r != null)
+                  item(
+                      l,
+                      "Save for future messages",
+                      () -> {
+                        rule(r);
+                        d.dismiss();
+                        show();
+                      });
+                add(
+                    l,
+                    button(
+                        r == null ? "Reclassify history" : "Save and reclassify",
+                        true,
+                        () -> {
+                          d.dismiss();
+                          background(() -> bulk(true, r) + " category changes");
+                        }));
+              });
+          return "Preview ready";
+        });
+  }
+
+  void test() {
+    LinearLayout l = sheet();
+    EditText sender = field("Sender", ""), message = field("Message to test", "");
+    add(l, sender);
+    add(l, message);
+    TextView answer = label("", 17, AQUA);
+    add(
+        l,
+        button(
+            "Run filter",
+            true,
+            () -> {
+              JSONObject call =
+                  (JSONObject)
+                      invoke("call", "number", sender.getText().toString(), "rules", rules());
+              String summary =
+                  "Calls · " + call.getString("action") + " (" + call.getString("reason") + ")";
+              if (message.length() == 0) {
+                answer.setText(summary);
+                return;
+              }
+              JSONObject r =
+                  (JSONObject)
+                      invoke(
+                          "classify",
+                          "message",
+                          a(sender.getText().toString(), message.getText().toString()));
+              answer.setText(
+                  summary + "\nTexts · " + r.getString("name") + "\n" + r.getString("reason"));
+            }));
+    add(l, answer);
+    item(
+        l,
+        "Ask about this sample",
+        () -> help(a(sender.getText().toString(), message.getText().toString())));
+    popup("Filter test", l);
+  }
+
+  void stats() throws Exception {
+    Calendar today = Calendar.getInstance();
+    today.set(Calendar.HOUR_OF_DAY, 0);
+    today.set(Calendar.MINUTE, 0);
+    today.set(Calendar.SECOND, 0);
+    today.set(Calendar.MILLISECOND, 0);
+    JSONArray rec =
+        query(
+                "SELECT count(*),coalesce(sum(stamp>=?),0),coalesce(sum(category=4),0) FROM"
+                    + " messages",
+                "" + today.getTimeInMillis())
+            .getJSONArray(0);
+    int total = rec.getInt(0);
+    LinearLayout metrics = box(true);
+    metrics.setBackground(surface(CARD, 16));
+    for (int i = 0; i < 3; i++) {
+      TextView t =
+          label(
+              rec.getInt(i) + "\n" + new String[] {"Total", "Today", "Junk"}[i],
+              17,
+              i == 2 ? AQUA : INK);
+      t.setGravity(Gravity.CENTER);
+      weight(metrics, t);
+    }
+    add(body, metrics);
+    int[] counts = new int[5];
+    JSONArray countsBy = query("SELECT category,count(*) FROM messages GROUP BY category");
+    for (int i = 0; i < countsBy.length(); i++) {
+      JSONArray m = countsBy.getJSONArray(i);
+      counts[m.getInt(0)] = m.getInt(1);
+    }
+    for (int i = 0; i < 5; i++) {
+      LinearLayout line = box(false);
+      line.addView(
+          label(
+              cats[i]
+                  + "     "
+                  + counts[i]
+                  + "    ·    "
+                  + (total == 0
+                      ? "—"
+                      : String.format(Locale.US, "%.1f%%", 100.0 * counts[i] / total)),
+              15,
+              tint[i]));
+      ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+      progress.setMax(Math.max(total, 1));
+      progress.setProgress(counts[i]);
+      progress.setProgressTintList(android.content.res.ColorStateList.valueOf(tint[i]));
+      line.addView(progress, new LinearLayout.LayoutParams(-1, dp(7)));
+      body.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+    add(body, button("Missed junk reported    " + p.getInt("misses", 0), false, () -> help(null)));
+  }
+
+  boolean granted(String permission) {
+    return checkSelfPermission("android.permission." + permission) == 0;
+  }
+
+  boolean listening() {
+    return getSystemService(NotificationManager.class)
+        .isNotificationListenerAccessGranted(new ComponentName(this, Chats.class));
+  }
+
+  void setup() {
+    LinearLayout l = sheet();
+    Dialog d = popup("Message access", l);
+    l.addView(
+        label(
+            "Filter new SMS locally. You can try rules and examples before granting access. History"
+                + " and chats are optional. 702 starts in Junk. 813 flags possible sales. Review"
+                + " area codes below.",
+            15,
+            SOFT));
+    item(
+        l,
+        granted("RECEIVE_SMS") ? "Incoming SMS enabled" : "Enable incoming SMS",
+        () -> {
+          d.dismiss();
+          requestPermissions(new String[] {"android.permission.RECEIVE_SMS"}, 11);
+        });
+    item(
+        l,
+        "Notification permission & channels",
+        () -> {
+          d.dismiss();
+          if (Build.VERSION.SDK_INT >= 33 && !granted("POST_NOTIFICATIONS"))
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 12);
+          else
+            startActivity(
+                new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        });
+    item(l, "Area codes & calls", this::areas);
+    item(l, "History & backup", this::data);
+    item(l, "Chat apps & duplicate alerts", this::chats);
+    item(l, "Models", this::modelsPanel);
+    item(l, "Ask for setup help", () -> help(null));
+  }
+
+  void settings() {
+    LinearLayout l = sheet();
+    popup("Settings", l);
+    toggle(l, "attack", "Under attack", false);
+    toggle(l, "archive", "Auto-archive new junk", false);
+    toggle(l, "localJunk", "Keep new junk only in Message Filter", false);
+    l.addView(
+        label(
+            "Requires the default SMS role. Held texts stay recoverable here. Back them up before"
+                + " uninstalling.",
+            13,
+            SOFT));
+    item(l, "Area codes & calls", this::areas);
+    item(l, "Message access", this::setup);
+    item(l, "Default SMS app", this::smsRole);
+    item(l, "Chat apps & duplicate alerts", this::chats);
+    item(
+        l,
+        "Alert categories",
+        () -> {
+          LinearLayout alerts = sheet();
+          for (int i = 0; i < 5; i++) toggle(alerts, "alert" + i, cats[i], i != 4 && i != 1);
+          popup("SMS alerts", alerts);
+        });
+    item(l, "Models", this::modelsPanel);
+    item(l, "Data & history", this::data);
+    item(l, "Diagnostics", this::diagnostics);
+  }
+
+  void chats() {
+    LinearLayout l = sheet();
+    popup("Notification access", l);
+    l.addView(
+        label(
+            "Android grants broad access. Only selected apps’ message notifications enter your Hub."
+                + " Dismissal occurs after posting and may not prevent a sound.",
+            14,
+            SOFT));
+    item(
+        l,
+        listening() ? "Manage listener access" : "Grant notification access",
+        () -> startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+    toggle(l, "dismiss", "Dismiss all default SMS alerts", false);
+    toggle(l, "mute", "Dismiss suspected junk alerts", false);
+    toggle(l, "hub", "Hub · include chat notifications", false);
+    item(
+        l,
+        "Select chat apps",
+        () -> {
+          LinearLayout apps = sheet();
+          popup("Chat sources", apps);
+          PackageManager pm = getPackageManager();
+          Set<String> seen = new HashSet<>();
+          List<ResolveInfo> choices =
+              pm.queryIntentActivities(
+                  new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0);
+          choices.sort(new ResolveInfo.DisplayNameComparator(pm));
+          for (ResolveInfo r : choices) {
+            String id = r.activityInfo.packageName;
+            if (!seen.add(id)
+                || id.equals(getPackageName())
+                || id.equals(Telephony.Sms.getDefaultSmsPackage(this))) continue;
+            toggle(apps, "app:" + id, r.loadLabel(pm).toString(), false);
+          }
+        });
+  }
+
+  void data() {
+    LinearLayout l = sheet();
+    Dialog dataWindow = popup("Data & history", l);
+    item(
+        l,
+        "Import SMS inbox",
+        () -> {
+          if (!granted("READ_SMS"))
+            requestPermissions(new String[] {"android.permission.READ_SMS"}, 13);
+          else background(() -> history(this) + " messages added");
+        });
+    item(l, "Reclassify history", () -> preview(null));
+    item(
+        l,
+        "Archive",
+        () -> {
+          dataWindow.dismiss();
+          nav("Archive");
+        });
+    l.addView(
+        label(
+            "CSV and configuration exports are readable. Encrypted backups include messages, rules"
+                + " and preferences. Keys stay on this device.",
+            14,
+            SOFT));
+    item(l, "Export CSV", () -> document(1));
+    item(l, "Encrypted backup", () -> password(2));
+    item(l, "Merge backup", () -> password(4));
+    item(l, "Export configuration", () -> document(3));
+  }
+
+  void password(int kind) {
+    LinearLayout l = sheet();
+    Dialog d = popup("Backup password", l);
+    EditText pass = field("Password", "");
+    pass.setInputType(129);
+    add(l, pass);
+    item(
+        l,
+        kind == 4 ? "Merge messages, rules & settings" : "Choose destination",
+        () -> {
+          if (pass.length() == 0) throw new Exception("Enter a password");
+          pw = pass.getText().toString();
+          d.dismiss();
+          document(kind);
+        });
+  }
+
+  void document(int kind) {
+    Intent pick =
+        new Intent(kind == 4 ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(
+                kind == 1
+                    ? "text/csv"
+                    : kind == 3
+                        ? "application/json"
+                        : kind == 4 ? "*/*" : "application/octet-stream");
+    if (kind != 4)
+      pick.putExtra(
+          Intent.EXTRA_TITLE,
+          "Message-Filter__"
+              + (kind == 1 ? "Messages" : kind == 2 ? "Backup" : "Configuration")
+              + "__"
+              + new java.text.SimpleDateFormat("yyyy-MM-dd__HH-mm-ssZ", Locale.US)
+                  .format(new Date())
+              + (kind == 1 ? ".csv" : kind == 2 ? ".mfb" : ".json"));
+    startActivityForResult(pick, kind);
+  }
+
+  public void onActivityResult(int k, int result, Intent data) {
+    super.onActivityResult(k, result, data);
+    if (k == 21) {
+      show();
+      return;
+    }
+    String password = pw;
+    pw = "";
+    if (result != RESULT_OK || data == null) return;
+    Uri uri = data.getData();
+    background(
+        () -> {
+          if ((k == 2 || k == 4) && password.isEmpty())
+            throw new Exception("Re-enter the backup password");
+          if (k == 4) return Files.restore(this, uri, password) + " messages restored";
+          Files.write(this, uri, k, password);
+          return "Export saved";
+        });
+  }
+
+  public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+    super.onRequestPermissionsResult(code, names, results);
+    if (results.length > 0 && results[0] == 0) {
+      if (code == 13) background(() -> history(this) + " messages added");
+      else show();
+    } else
+      confirm(
+          "Permission unavailable",
+          "Open app permissions to enable this feature. Other tools remain available.",
+          () ->
+              startActivity(
+                  new Intent(
+                      Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                      Uri.parse("package:" + getPackageName()))));
+  }
+
+  void diagnostics() {
+    LinearLayout l = sheet();
+    Dialog d = popup("Live configuration", l);
+    TextView info = label("", 15, INK);
+    add(l, info);
+    Runnable update =
+        new Runnable() {
+          public void run() {
+            if (!d.isShowing()) return;
+            info.setText(
+                "Message filtering  ·  "
+                    + (on("auto") ? "Device assisted" : "Local rules")
+                    + "\n"
+                    + p.getAll().size()
+                    + " settings  ·  "
+                    + rules().length()
+                    + " rules\n"
+                    + Runtime.getRuntime().availableProcessors()
+                    + " CPU threads  ·  "
+                    + Build.SUPPORTED_ABIS[0]
+                    + "\nSMS permission    "
+                    + granted("RECEIVE_SMS")
+                    + "\nHistory access    "
+                    + granted("READ_SMS")
+                    + "\nNotification listener    "
+                    + listening()
+                    + "\nAlerts    "
+                    + getSystemService(NotificationManager.class).areNotificationsEnabled()
+                    + "\nDevice    "
+                    + (get("device").isEmpty() ? "Unchecked" : get("device"))
+                    + "\nLast issue    "
+                    + (get("last").isEmpty() ? "None recorded" : get("last")));
+            info.postDelayed(this, 1200);
+          }
+        };
+    update.run();
+    item(l, "Apply rules to history", () -> preview(null));
+    item(l, "Export configuration", () -> document(3));
+  }
+
+  void modelsPanel() {
+    LinearLayout l = sheet();
+    popup("Models", l);
+    TextView state =
+        label(
+            get("device").isEmpty() ? "The system selects the available model." : get("device"),
+            15,
+            SOFT);
+    add(l, state);
+    for (boolean download : new boolean[] {false, true})
+      item(
+          l,
+          download ? "Download if available" : "Check device model",
+          () -> {
+            state.setText("Checking…");
+            Core.models.execute(
+                () -> {
+                  try {
+                    String result = Models.status(this, download);
+                    p.edit().putString("device", result).apply();
+                    runOnUiThread(() -> state.setText(result));
+                  } catch (Throwable e) {
+                    runOnUiThread(
+                        () ->
+                            state.setText("Device unavailable · " + e.getClass().getSimpleName()));
+                  }
+                });
+          });
+    toggle(l, "auto", "Device review on message open", false);
+    l.addView(
+        label(
+            "Provider keys are encrypted with the device keystore. Only a requested cloud review"
+                + " sends a question, selected text and any visible prior answer.",
+            14,
+            SOFT));
+    for (String id : new String[] {"OpenAI", "Anthropic"})
+      item(l, id + "    " + get("model" + id), () -> provider(id));
+  }
+
+  void provider(String id) {
+    LinearLayout l = sheet();
+    Dialog d = popup(id, l);
+    EditText model = field("Exact model ID", get("model" + id)),
+        key = field(get("key" + id).isEmpty() ? "API key" : "Stored key · leave blank to keep", "");
+    key.setInputType(129);
+    add(l, model);
+    add(l, key);
+    item(
+        l,
+        "Save",
+        () -> {
+          String m = model.getText().toString().trim();
+          if (m.isEmpty()) throw new Exception("Enter the model ID");
+          String k = key.getText().toString().trim();
+          if (!k.isEmpty()) Models.save(id, k);
+          p.edit().putString("model" + id, m).apply();
+          d.dismiss();
+          toast("Model saved");
+        });
+    item(
+        l,
+        "Forget key",
+        () ->
+            confirm(
+                "Forget credential",
+                "Remove the saved " + id + " key?",
+                () -> {
+                  p.edit().remove("key" + id).apply();
+                  d.dismiss();
+                }));
+  }
+
+  void help(JSONArray m) {
+    LinearLayout l = sheet();
+    Dialog d = popup(m == null ? "Setup & advice" : "Message review", l);
+    String bodyText = m == null ? "" : m.optString(1);
+    if (m != null) l.addView(label(bodyText, 14, SOFT));
+    EditText question =
+        field(
+            "What would you like to change?",
+            m == null ? "" : "Is this spam? Explain and suggest a narrow rule.");
+    add(l, question);
+    TextView reply = label("", 16, INK);
+    reply.setTextIsSelectable(true);
+    LinearLayout actions = box(false);
+    String[] prior = {""};
+    int[] serial = {0};
+    LinearLayout options = box(true);
+    weight(
+        options,
+        button(
+            "Guide",
+            false,
+            () -> {
+              serial[0]++;
+              actions.removeAllViews();
+              reply.setText((String) invoke("help", "question", question.getText().toString()));
+              prior[0] = "";
+            }));
+    weight(
+        options,
+        button(
+            "Device",
+            true,
+            () ->
+                ask(
+                    d,
+                    m,
+                    question.getText().toString(),
+                    "Device",
+                    "",
+                    reply,
+                    actions,
+                    serial,
+                    prior)));
+    add(l, options);
+    for (String id : new String[] {"OpenAI", "Anthropic"})
+      item(
+          l,
+          "Review with " + id,
+          () -> {
+            if (get("model" + id).isEmpty() || get("key" + id).isEmpty()) {
+              provider(id);
+              return;
+            }
+            String q = question.getText().toString(), prev = prior[0];
+            confirm(
+                "Send to " + id + "?",
+                get("model" + id) + "\n\n" + q + "\n" + bodyText + "\n" + prev,
+                () -> ask(d, m, q, id, prev, reply, actions, serial, prior));
+          });
+    add(l, reply);
+    add(l, actions);
+    if (m == null) {
+      reply.setText(
+          "Setup now\n"
+              + (granted("RECEIVE_SMS")
+                  ? "Incoming SMS enabled"
+                  : "Enable incoming SMS under Message access")
+              + "\n"
+              + (getSystemService(NotificationManager.class).areNotificationsEnabled()
+                  ? "Alerts enabled"
+                  : "Allow notifications to see new alerts")
+              + "\n"
+              + (getSystemService(android.app.role.RoleManager.class)
+                      .isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)
+                  ? "Call screening enabled"
+                  : "Open Area codes to enable call screening")
+              + "\n"
+              + p.getInt("misses", 0)
+              + " missed junk reports");
+      item(l, "Message access", this::setup);
+      item(l, "Area codes & calls", this::areas);
+    }
+    item(
+        l,
+        "Save feature idea",
+        () -> {
+          String note = question.getText().toString() + "\n" + reply.getText();
+          if (note.trim().isEmpty()) throw new Exception("Enter an idea");
+          p.edit().putString("ideas", note + "\n\n" + get("ideas")).apply();
+          toast("Saved locally");
+        });
+    item(
+        l,
+        "Saved ideas",
+        () -> text("Ideas", get("ideas").isEmpty() ? "No saved ideas" : get("ideas")));
+  }
+
+  void ask(
+      Dialog d,
+      JSONArray m,
+      String q,
+      String id,
+      String prev,
+      TextView reply,
+      LinearLayout actions,
+      int[] serial,
+      String[] prior) {
+    int seq = ++serial[0];
+    actions.removeAllViews();
+    reply.setText(id + " · reviewing…");
+    Core.models.execute(
+        () -> {
+          try {
+            String prompt =
+                (String)
+                    invoke(
+                        "prompt",
+                        "question",
+                        q,
+                        "body",
+                        m == null ? "" : m.getString(1),
+                        "prior",
+                        prev);
+            String answer =
+                id.equals("Device") ? Models.local(this, prompt) : Models.cloud(id, prompt);
+            runOnUiThread(
+                () -> {
+                  if (!d.isShowing() || seq != serial[0]) return;
+                  prior[0] = answer;
+                  reply.setText(id + "\n" + answer);
+                  if (m != null)
+                    try {
+                      JSONArray proposal =
+                          (JSONArray) invoke("proposal", "message", m, "answer", answer);
+                      item(
+                          actions,
+                          "Review " + cats[proposal.getInt(2)] + " rule",
+                          () -> editor(proposal));
+                    } catch (Exception ignored) {
+                      item(actions, "Create a rule manually", () -> editor(a("Phrase", "", 4)));
+                    }
+                });
+          } catch (Throwable e) {
+            runOnUiThread(
+                () -> {
+                  if (seq == serial[0])
+                    reply.setText(
+                        id
+                            + " unavailable · "
+                            + e.getClass().getSimpleName()
+                            + "\n"
+                            + (e instanceof java.io.IOException
+                                ? e.getMessage()
+                                : "Use Guide for offline help."));
+                });
+          }
+        });
+  }
 }
