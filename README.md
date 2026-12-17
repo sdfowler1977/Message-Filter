@@ -1,12 +1,16 @@
-# Spam Denied 2.0
+# Spam Denied 0.01.002
 
-[Spam-Denied-2.0.apk](distribution/Spam-Denied-2.0.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-2.0.md) · [Store copy](STORE.md)
+[Spam-Denied-0.01.002.apk](distribution/Spam-Denied-0.01.002.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-boundary.md) · [Store copy](STORE.md)
 
 Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations and outgoing MMS are unavailable here.** Keep an appropriate app for those services.
 
 ## Install and set up
 
-This release uses the original package ID `local.filter` with a new signing certificate. Android cannot install it over an earlier build signed with a different key. Before removing that build, use **Settings → Data & history → Encrypted backup**, save the file outside the app, keep the backup password and record your model endpoint and alias. Switch to another SMS default before uninstalling. Private junk can be lost on uninstall. Credentials, agent settings, subscriptions and downloaded carrier parts are excluded from backups. Restore the backup under **Data & history**. The separate test package `local.filter.test` can coexist.
+**One-time clean install.** 0.01.002 keeps the package ID `local.filter` but is signed with a new release key, so Android cannot install it over 2.0 or earlier builds. Before you uninstall the old build, use **Settings → Data & history → Encrypted backup**, save the file outside the app, keep the backup password, and write down your model endpoint and alias. Switch the SMS default to another app first. Private junk can be lost on uninstall. Credentials, agent settings, subscriptions and downloaded carrier parts are not in backups. After installing, restore under **Data & history**. Later releases install over this one. Only one Spam Denied package should be installed. Test builds use the label **Spam Denied Test** and the package `local.filter.test`.
+
+**If Android blocks the install.** Google Play Protect can flag a sideloaded APK as harmful. Choose **More details → Install anyway**, or pause scanning in Play Store → profile → **Play Protect** → settings → **Scan apps with Play Protect**. On Android 13 and later, sideloaded apps can be refused SMS, notification-listener and other sensitive access ("Restricted setting"). Open **Settings → Apps → Spam Denied**, tap the ⋮ menu, choose **Allow restricted settings**, and grant the access again.
+
+**Default or not.** Spam Denied works without being the default SMS app. It filters, sorts into Inbox, Junk and Promotion, alerts, applies rules and area codes, screens calls, sends SMS and runs AI replies. Android still delivers every text to whichever app is the default, so if Spam Denied is not the default, that app also gets the text and its own notification. Making Spam Denied the default adds quarantine, which keeps junk out of the system inbox.
 
 1. In **Guided setup**, choose Spam Denied as the SMS default and grant SMS, contact and notification access as desired. Without the SMS role the app can only filter copies. With access, received and sent SMS sync from Android. **Data & history → Import received and sent SMS** rescans older records. Private RCS history cannot be imported.
 2. Continue for an automatic read-only local test of up to 50 received texts. Its counts describe the system inbox, which excludes messages held privately.
@@ -14,7 +18,7 @@ This release uses the original package ID `local.filter` with a new signing cert
 
 New junk stays under **Junk** without an inbox alert. Release an item with **Copy to system SMS inbox**. Messages needing model review wait in **Settings → Delivery queue**. If review fails, local filtering decides. A persisted job requests resolution after 90 seconds. Android can delay jobs. Tap an item to resolve it earlier. Importing history never removes existing system texts.
 
-Use the pencil to choose a contact, compose and review an SMS. Confirm to send directly through Android’s SMS service. The app tracks network submission and failure, including multipart SMS. Network acceptance does not establish receipt by another handset.
+Tap a conversation to open it as chat bubbles, starting at the newest message. Scroll up to load older messages. Type in the box at the bottom and tap **Send**. The message shows **Sending…**, then **Sent** or **Not sent**. **New message** finds a contact by name or opens a conversation for a typed number. Network acceptance does not establish receipt by another handset.
 
 ## Calls and spam lists
 
@@ -27,7 +31,7 @@ Open **Settings → Calls and spam lists → Choose screening app** to grant the
 
 ## Replies
 
-Tap **Suggest reply** in the composer to request up to three options for the last five messages. Tapping one fills the editor. Review and confirm to send. **AI agent** stores an optional goal and one mode per number. Off is the default. Draft only posts a notification. Auto-reply skips options that repeat recent messages or contain redaction markers. It sends the first remaining option after a randomized 5–15 second delay, subject to Android scheduling and a one-minute minimum between sends. After three autonomous replies you must intervene. Sending manually turns the agent off and invalidates outstanding work.
+Inside a conversation, the AI button chooses Off, Draft only or Auto-reply for that number. This does not need the default SMS role. Turning Auto-reply on answers the newest unanswered text right away. **Reply now** answers on demand. The line above the composer shows the AI status: Generating reply…, Reply sent, Skipped: reason, Paused: reason, or Failed: reason. Replies wait a randomized 5–15 seconds, with at least one minute between sends. **Settings → AI replies → AI replies in a row** sets how many replies are sent before the AI pauses for you (1, 3, 5, 10 or unlimited, default 3). Replying yourself resets the count and leaves the AI on, unless **Turn AI off when I reply myself** is enabled. **Suggest reply** offers up to three options; tapping one fills the editor.
 
 Automatic replies require the SMS role, the latest eligible incoming message and an unchanged conversation setting. Alerts, suspected scams, short codes, alphanumeric IDs and opt-out messages are excluded. Review drafts before enabling automatic replies. A small model can echo questions or make up details. Invalid results are recorded in Diagnostics without sending. Models may make mistakes. Carrier and provider charges may apply.
 

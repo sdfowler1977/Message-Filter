@@ -327,7 +327,9 @@ fn main() -> Result<()> {
     let manifest = fs::read_to_string("AndroidManifest.xml")?
         .replace("local.filter.media", &format!("{APP}.media"))
         .replace("package=\"local.filter\"", &format!("package=\"{APP}\""))
-        .replace("android:name=\".", "android:name=\"local.filter.");
+        .replace("android:name=\".", "android:name=\"local.filter.")
+        // A test build must never look like the real app on the same phone.
+        .replace("android:label=\"Spam Denied\"", "android:label=\"Spam Denied Test\"");
     let xml = output.join("AndroidManifest.xml");
     fs::write(&xml, manifest)?;
     let base = output.join("base.apk");

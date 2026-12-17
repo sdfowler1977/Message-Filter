@@ -1,6 +1,20 @@
-# Spam Denied 2.0 verification
+# Spam Denied 0.01.002 verification
 
-[Spam-Denied-2.0.apk](distribution/Spam-Denied-2.0.apk) uses package local.filter, version 2.0.0, version code 11. [Install and migration](README.md).
+[Spam-Denied-0.01.002.apk](distribution/Spam-Denied-0.01.002.apk) uses package local.filter, version 0.01.002, version code 12, signed with the release certificate SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68. [Install and migration](README.md).
+
+
+## 0.01.002 emulator verification
+
+Android 15 (API 35) x86-64 emulator with synthetic contacts and SMS. Only `local.filter` was installed. The tests were run both with Spam Denied as the default SMS app and with the role removed (`cmd role remove-role-holder`). Rust: 86 tests pass, including real-SQLite behavior tests in `src/ui/threads_tests.rs`.
+
+- **Reading:** One row per contact, labeled with the contact name and showing the latest preview and time, newest first. A thread opens as chat bubbles at the newest message. Scrolling up loads older messages continuously (73 messages, more than one batch of 60). The list keeps its scroll position after a thread is closed, and a thread always reopens at its newest message. Search finds names, numbers and text, one row per contact.
+- **Default detection:** `RoleManager.isRoleHeld(ROLE_SMS)` is the single source of truth. Before the fix, the emulator reported the role holder as local.filter while `sms_default_application` was null, so the app said it was not the default. Every check now goes through `Delivery.primary` (a guard test enforces this). Texts that were left out of the system inbox while detection was wrong are published on the next sync.
+- **Sending:** Works from the thread composer and from New message (contact search by name, or a typed number), both as default and not default. The bubble shows Sending…, Sent, or Not sent (proven with airplane mode). As default, the system provider records type 2.
+- **AI:** Queen on Strata, through the existing endpoint at 10.0.2.2:8095 with no Strata change. Auto-reply stays on after a restart and after a manual send, and replies end to end both with and without the default role. The status line shows Generating reply…, Reply sent, Skipped: reason, Paused: reason, and Failed: reason.
+- **Area codes:** A 702 Block rule sends a stranger's text to Junk while a 702 contact reaches the Inbox. Through call screening, a 702 stranger's call is blocked (call log type 6) and a 702 contact's call rings.
+- **Notifications:** The Junk alert switch works (it posts on channel sms4). In forced deep Doze with the screen off, an incoming SMS was stored and its high-importance notification posted with category msg and lock-screen visibility PRIVATE.
+- **Screenshots:** FLAG_SECURE is off by default. **Settings → Privacy** turns it on.
+- **Not provable on the emulator:** real carrier delivery, the Z Flip7 cover screen, and Samsung battery management.
 
 ## Build checks
 
@@ -46,7 +60,7 @@ Real carrier delivery, carrier-specific MMS downloads, real caller-ID verificati
 
 # Spam Denied 1.7.0
 
-[Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.6.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 9. The original `local.filter` installation and its data remain separate. SHA-256 is `245a6886da6f4e63df05780a150244b192e6f0b6637e1f9e5356f62ba2d6587f`.
+The 1.7.0 test APK (Spam-Denied.apk, removed from distribution in 0.01.002 so only one package ships; still in git history) updated the 1.6.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 9. The original `local.filter` installation and its data remain separate. SHA-256 is `245a6886da6f4e63df05780a150244b192e6f0b6637e1f9e5356f62ba2d6587f`.
 
 ## Rust migration verification for 1.7.0
 
