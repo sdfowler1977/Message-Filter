@@ -8,6 +8,14 @@ const DETAILS: [&str; 3] = [
     "Use AICore and the offline guide. No provider requests.",
 ];
 
+const SETTING_GROUPS: [(&str, &str); 6] = [
+    ("Notifications", "Alerts for each category, including Junk"),
+    ("AI replies", "Conversation agent, models and providers"),
+    ("Spam filtering", "Junk handling, rules, area codes, calls"),
+    ("Privacy", "Screenshots and screen recording"),
+    ("Setup & access", "Permissions, default SMS app, MMS"),
+    ("Data & diagnostics", "History, backup, logs"),
+];
 impl Ui<'_> {
     pub(super) fn read_access(&mut self, import: bool) -> Result<bool> {
         if flag(&self.p["read"]) {
@@ -243,25 +251,61 @@ impl Ui<'_> {
             "setup" => self.setup(),
             "settings" => self.show(
                 "Settings",
-                vec![
-                    link("Guided setup","welcome"),link("Calls and spam lists","calls"),link("Delivery queue","queue"),link("MMS attachments","media"),
-                    self.toggle("attack", "Under attack", false),
-                    self.toggle("archive", "Auto-archive new junk", false),
-                    self.toggle("localJunk", "Keep new junk only in Spam Denied", true),
-                    note("Requires the default SMS role. Held texts stay recoverable here. Back them up before uninstalling."),
-                    link("Area codes", "areas"),
-                    link("Filter settings", "filterSettings"),
-                    link("Background & models", "background"),
-                    link("Smart filtering", "smart"),
-                    link("Message access", "setup"),
-                    link("Default SMS app", "smsRole"),
-                    link("Chat apps & duplicate alerts", "chats"),
-                    link("Alert categories", "alerts"),
-                    link("Models", "models"),
-                    link("Data & history", "data"),
-                    link("Diagnostics", "diagnostics"),
-                ],
+                SETTING_GROUPS
+                    .iter()
+                    .map(|(name, detail)| {
+                        json!(["button", format!("{name}\n{detail}"), ["settingsGroup", name], false])
+                    })
+                    .collect(),
             ),
+            "settingsGroup" => {
+                let name = s(&a[1]).to_string();
+                let n = match name.as_str() {
+                    "Notifications" => vec![
+                        link("Alert categories", "alerts"),
+                        link("Notification permission & channels", "notification"),
+                        link("Chat apps & duplicate alerts", "chats"),
+                    ],
+                    "AI replies" => vec![
+                        note("Turn AI on inside a conversation with the AI button. Spam Denied does not have to be the default SMS app for AI replies."),
+                        self.toggle("manualOverride", "Turn AI off when I reply myself", false),
+                        link("Models", "models"),
+                        link("Background & models", "background"),
+                    ],
+                    "Spam filtering" => vec![
+                        self.toggle("attack", "Under attack", false),
+                        self.toggle("archive", "Auto-archive new junk", false),
+                        self.toggle("localJunk", "Keep new junk only in Spam Denied", true),
+                        note("Keeping junk out of the system inbox requires the default SMS role. Held texts stay recoverable here."),
+                        link("Smart filtering", "smart"),
+                        link("Filter settings", "filterSettings"),
+                        link("Area codes", "areas"),
+                        link("Calls and spam lists", "calls"),
+                    ],
+                    "Privacy" => vec![
+                        self.toggle("privacyScreen", "Block screenshots and screen recording", false),
+                        note("Off by default. Turn on to hide Spam Denied from screenshots, screen recording and the recent apps preview."),
+                    ],
+                    "Setup & access" => vec![
+                        link("Guided setup", "welcome"),
+                        if flag(&self.p["battery"]) {
+                            note("Battery optimization is off for Spam Denied, so texts and alerts arrive while the phone is closed.")
+                        } else {
+                            link("Allow texts while the phone is closed", "battery")
+                        },
+                        link("Message access", "setup"),
+                        link("Default SMS app", "smsRole"),
+                        link("MMS attachments", "media"),
+                        link("Delivery queue", "queue"),
+                    ],
+                    "Data & diagnostics" => vec![
+                        link("Data & history", "data"),
+                        link("Diagnostics", "diagnostics"),
+                    ],
+                    _ => return Err("Unknown settings group".into()),
+                };
+                self.show(&name, n);
+            }
             "smart" => self.smart(),
             "monitor" => {
                 if !flag(&a[1]) || self.read_access(false)? {
@@ -297,6 +341,9 @@ impl Ui<'_> {
                         json!(["requestRole"]),
                     );
                 }
+            }
+            "battery" => {
+                self.call(json!(["battery"]))?;
             }
             "permission" | "notification" | "listener" | "requestRole" | "permissions" | "drain" => {
                 self.call(a.clone())?;

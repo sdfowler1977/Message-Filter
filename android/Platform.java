@@ -16,6 +16,30 @@ import org.json.*;
 // Android platform operations called by the native controller. No network input
 // or exported intent is accepted as a controller action.
 final class Platform {
+  // Display names for conversation addresses, from Android Contacts when permitted.
+  static JSONObject names(Context c,JSONArray numbers){
+    JSONObject out=j();
+    if(c.checkSelfPermission("android.permission.READ_CONTACTS")!=0)return out;
+    for(int i=0;i<numbers.length();i++){
+      String n=numbers.optString(i);
+      if(n.isEmpty()||out.has(n))continue;
+      try(Cursor cur=c.getContentResolver().query(Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,Uri.encode(n)),new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME},null,null,null)){
+        if(cur!=null&&cur.moveToFirst())out.put(n,cur.getString(0));
+      }catch(Exception e){}
+    }
+    return out;
+  }
+  // Normalized numbers of contacts whose name matches a search.
+  static JSONArray contactSearch(Context c,String q){
+    JSONArray out=new JSONArray();
+    if(q.trim().isEmpty()||c.checkSelfPermission("android.permission.READ_CONTACTS")!=0)return out;
+    try(Cursor cur=c.getContentResolver().query(Uri.withAppendedPath(ContactsContract.CommonDataKinds.Phone.CONTENT_FILTER_URI,Uri.encode(q.trim())),new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
+      while(cur!=null&&cur.moveToNext()&&out.length()<200){
+        try{out.put(DispatchJob.norm(cur.getString(0)));}catch(Exception e){}
+      }
+    }catch(Exception e){}
+    return out;
+  }
   static JSONObject snapshot(Panel c) throws Exception {
     Calendar date=Calendar.getInstance();
     date.set(Calendar.HOUR_OF_DAY,0);date.set(Calendar.MINUTE,0);date.set(Calendar.SECOND,0);
@@ -36,6 +60,7 @@ final class Platform {
     out.put("waiting",android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM delivery",null));
     out.put("screening",c.getSystemService(RoleManager.class).isRoleHeld(RoleManager.ROLE_CALL_SCREENING));
     out.put("lastCall",get("lastCall"));
+    out.put("battery",c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()));
     out.put("misses",p.getInt("misses",0));
     return out;
   }
@@ -98,6 +123,12 @@ final class Platform {
         c.startActivityForResult(pick,42);break;
       }
       case "agentRead":case "agentWrite":return DispatchJob.change(c,r);
+      case "names":return names(c,r.getJSONArray(1));
+      case "aiStatus":return get("ai:"+DispatchJob.norm(r.getString(1)));
+      case "replyNow":return DispatchJob.change(c,r);
+      case "battery":
+        c.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+c.getPackageName())));break;
+      case "contactSearch":return contactSearch(c,r.getString(1));
       case "generate":{
         String raw=DispatchJob.model(c,(JSONArray)DispatchJob.change(c,r));
         return invoke("reply_options","answer",raw);

@@ -144,6 +144,14 @@ class Core {
         .getJSONArray(0);
   }
 
+  // The receiver stamps texts with the carrier time; the system inbox uses the arrival time, so one text can carry two stamps.
+  static boolean copy(String sender, String body, String src, long stamp) throws Exception {
+    try (Cursor c = db.rawQuery("SELECT 1 FROM messages WHERE sender=? AND body=? AND source=? AND abs(stamp-?)<120000 LIMIT 1",
+        new String[] {DispatchJob.norm(sender), body, src, String.valueOf(stamp)})) {
+      return c.moveToFirst();
+    }
+  }
+
   static long insert(
       String sender, String body, long stamp, String src, JSONObject decision, int seen, int arc)
       throws Exception {
@@ -194,7 +202,11 @@ class Core {
         "available",ReviewJob.enabled()&&(Smart.allowed("backgroundAI")||Smart.visible));
     }
     int cat=d.getInt("category");
-    boolean wait=sms&&d.optBoolean("review");
+    // A held text waits for a background review only while the phone is awake. With the
+    // screen off or in Doze the job could be deferred for a long time, so deliver now.
+    android.os.PowerManager pm=c.getSystemService(android.os.PowerManager.class);
+    boolean awake=pm==null||(pm.isInteractive()&&!pm.isDeviceIdleMode());
+    boolean wait=sms&&d.optBoolean("review")&&awake;
     long id;
     try {
       db.beginTransaction();
@@ -220,10 +232,12 @@ class Core {
   }
 
   static void alert(Context c,long id,String sender,String body,int cat){
-    if (cat==4 || !p.getBoolean("alert" + cat, cat != 1)) return;
+    if (!p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
     NotificationManager nm = c.getSystemService(NotificationManager.class);
-    String channel = "messages" + cat;
-    nm.createNotificationChannel(new NotificationChannel(channel, cats[cat], cat == 4 ? 2 : 3));
+    String channel = "sms" + cat;
+    NotificationChannel ch = new NotificationChannel(channel, cats[cat], cat == 4 ? 2 : cat == 1 ? 3 : 4);
+    ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
+    nm.createNotificationChannel(ch);
     int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
     PendingIntent open =
         PendingIntent.getActivity(
@@ -235,6 +249,7 @@ class Core {
             .setContentText(body)
             .setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true);
     for (String name : new String[] {"Read", "Trust"})
       b.addAction(
@@ -334,6 +349,7 @@ class Core {
         try {
           for (int i = 0; i < batch.length(); i++) {
             JSONArray m = batch.getJSONArray(i);
+            if (copy(m.getString(0), m.getString(1), m.getString(4), m.getLong(2))) continue;
             if (insert(
                     m.getString(0),
                     m.getString(1),

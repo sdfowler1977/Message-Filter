@@ -34,7 +34,6 @@ fn eligible(v: &V) -> bool {
         && !s(&v["body"]).trim().is_empty()
         && !sensitive(s(&v["body"]))
         && v["latest"] == true
-        && v["primary"] == true
 }
 fn route(v: &V) -> V {
     let n = s(&v["number"]);
@@ -157,7 +156,7 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
             let junk = v["category"] == 4;
             let pending = !junk && v["review"] == true;
             Ok(
-                json!({"pending":pending,"publish":!pending&&(!junk||v["quarantine"]==false),"alert":!pending&&!junk,"reply":!pending&&eligible(v)}),
+                json!({"pending":pending,"publish":!pending&&(!junk||v["quarantine"]==false),"alert":!pending,"reply":!pending&&eligible(v)}),
             )
         }
         "reply_policy" => {
@@ -319,8 +318,8 @@ mod tests {
         for (cat, review, hold, publish, alert) in [
             (0, true, true, false, false),
             (0, false, true, true, true),
-            (4, true, true, false, false),
-            (4, false, false, true, false),
+            (4, true, true, false, true),
+            (4, false, false, true, true),
         ] {
             let d =
                 handle(&json!({"op":"delivery","category":cat,"review":review,"quarantine":hold}))
@@ -358,7 +357,6 @@ mod tests {
             ("mode", json!("OFF")),
             ("protected", json!(true)),
             ("latest", json!(false)),
-            ("primary", json!(false)),
             ("number", json!("56789")),
             ("number", json!("Brand")),
             ("number", json!("+155555")),

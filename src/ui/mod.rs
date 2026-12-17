@@ -6,6 +6,8 @@ mod assistant;
 mod delivery;
 #[cfg(test)]
 mod checks;
+#[cfg(test)]
+mod threads_tests;
 mod history;
 mod inbox;
 #[cfg(target_os = "android")]
@@ -171,8 +173,8 @@ impl Ui<'_> {
             }
             "set" => self.set(s(&a[1]), a[2].clone()),
             "main" | "back" | "nav" | "page" | "search" | "searchSubmit" | "thread" | "group"
-            | "filter" | "filters" | "source" | "menu" | "view" | "correct" | "learn"
-            | "archive" | "mark" | "release" | "open" | "compose" | "reviewSms" | "send"
+            | "filter" | "filters" | "source" | "menu" | "view" | "correct" | "learn" | "more" | "quickSend" | "replyNow"
+            | "archive" | "mark" | "release" | "open" | "compose" | "findContact" | "openTo" | "reviewSms" | "send"
             | "suggest" => self.inbox(a)?,
             "areas" | "area" | "historyAreas" | "areaSave" | "areaPreview" | "enable" | "edit"
             | "propose" | "remove" | "delete" | "preview" | "save" | "bulk" | "filterSettings"

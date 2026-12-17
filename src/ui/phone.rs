@@ -97,7 +97,8 @@ impl Ui<'_> {
  required(&dest,"Choose a recipient")?;
  let cfg=self.call(json!(["agentRead",dest]))?;
  let mut n=vec![accent(&dest),choose("take",&["Off","Draft only","Auto-reply"],MODES.iter().position(|m|cfg[0]==*m).unwrap_or(0)),field("goal","Optional goal for this thread",s(&cfg[1]),"lines"),
- note("Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times until you intervene. Manual sending switches it off. Codes, alerts and short numbers are excluded.")];
+ note(if flag(&self.p["manualOverride"]){"Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times in a row. Sending a message yourself turns AI off for this conversation. Codes, alerts and short numbers are skipped."}else{"Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times in a row. Sending a message yourself resets that count and keeps AI on. Codes, alerts and short numbers are skipped."}),
+ note("Spam Denied does not need to be your default SMS app for AI replies. It needs SMS receive and send permission.")];
  if !connection.is_empty(){
  n.push(check("peer","Use configured provider",cfg[2]==connection,V::Null));
  n.push(note(format!("When enabled, up to ten recent messages and your goal go to {connection}. Numbers and links are masked. Other personal details may remain.")));
@@ -107,11 +108,12 @@ impl Ui<'_> {
  self.show("Conversation agent",n)},
  "agentSave"=>{
  let mode=MODES[num(&self.fields["take"]).clamp(0,2) as usize];
- if mode!="OFF"&&!flag(&self.p["primary"]){return Err("Choose Spam Denied as default SMS app first".into())}
  if flag(&self.fields["peer"])&&connection!=a[2]{return Err("Connection changed. Reopen agent settings.".into())}
  let route=if flag(&self.fields["peer"]){connection}else{String::new()};
- self.call(json!(["agentWrite",dest,mode,self.fields["goal"],route]))?;
- self.close(1);self.toast("Thread preferences saved")},
+ let done=self.call(json!(["agentWrite",dest,mode,self.fields["goal"],route]))?;
+ self.close(1);
+ let msg=match (mode,done["queued"]==true){("OFF",_)=>"AI is off for this conversation".to_string(),(_,true)=>"AI is on. Answering the latest message now.".to_string(),_=>format!("AI is on. {}. It will answer the next message.",s(&done["reason"]).trim_end_matches('.'))};
+ self.toast(&msg);self.refresh()},
  "suggest_replies"|"replyRemote"=>{
  required(&dest,"Choose a recipient first")?;
  let mut n=vec![];

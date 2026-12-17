@@ -80,7 +80,7 @@ impl Store<'_, '_> {
         if choice["alert"] == true && m[4] == 0 {
             (self.0)(json!(["alert", id, m]))?;
         }
-        if m[5].is_number() {
+        {
             let cfg = self.cfg(key)?;
             if cfg[0] != "OFF" {
                 self.exec(
@@ -97,6 +97,32 @@ impl Store<'_, '_> {
             }
         }
         Ok(())
+    }
+    // Turning the agent on answers the newest unanswered incoming text right away
+    // instead of waiting for the next message to arrive.
+    fn answer_latest(&mut self, key: &str, v: &V) -> Result<V> {
+        let cfg = self.cfg(key)?;
+        if cfg[0] == "OFF" {
+            return Ok(json!({"mode":"OFF","queued":false}));
+        }
+        let latest = self.query(
+            "SELECT id,source FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1",
+            json!([key]),
+        )?;
+        let row = &latest[0];
+        if !row.is_array() || row[1] != "SMS" {
+            return Ok(json!({"mode":cfg[0],"queued":false,"reason":"No unanswered incoming message"}));
+        }
+        let id = row[0].clone();
+        if self.plan(key, &id, &cfg, v)?["allowed"] != true {
+            return Ok(json!({"mode":cfg[0],"queued":false,"reason":"The latest message is not eligible"}));
+        }
+        self.exec(
+            "INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)",
+            json!([key, id, v["now"], cfg[6]]),
+        )?;
+        (self.0)(json!(["schedule"]))?;
+        Ok(json!({"mode":cfg[0],"queued":true}))
     }
     fn step(&mut self, job: &V, v: &V, answer: &V) -> Result<V> {
         let key = s(&job[0]);
@@ -157,6 +183,10 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
     let r = &v["action"];
     let key = addr(s(&r[1]));
     match s(&r[0]) {
+        "manual" if v["override"] != true => {
+            db.exec("UPDATE conversations SET generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
+            db.exec("DELETE FROM replies WHERE phone=?", json!([key]))?;
+        }
         "manual" | "agentWrite" => {
             db.exec("UPDATE conversations SET ai_takeover_mode='OFF',generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
             db.exec("DELETE FROM replies WHERE phone=?", json!([key]))?;
@@ -166,9 +196,16 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                     json!([key]),
                 )?;
                 db.exec("UPDATE conversations SET ai_takeover_mode=?,ai_persona_prompt=?,route=? WHERE phone=?",json!([r[2],r[3],r[4],key]))?;
+                return db.answer_latest(&key, v);
             }
         }
         "agentRead" => return db.cfg(&key),
+        "replyNow" => {
+            if db.cfg(&key)?[0] == "OFF" {
+                return Err("Turn on AI for this conversation first".into());
+            }
+            return db.answer_latest(&key, v);
+        }
         "generate" => {
             let cfg = db.cfg(&key)?;
             return db.prompt(&key, &cfg, &r[2], false);
@@ -223,7 +260,7 @@ mod tests {
                 json!([[["+17025550101", "test", cat, 1000, 0, 1]], []]),
             );
             assert_eq!(effects.iter().any(|x| x[0] == "publish"), cat == 0);
-            assert_eq!(effects.iter().any(|x| x[0] == "alert"), cat == 0);
+            assert!(effects.iter().any(|x| x[0] == "alert"), "alert switch decides for every category");
         }
     }
     #[test]
@@ -286,8 +323,11 @@ mod tests {
         );
         assert!(effects.iter().any(|x| x[0] == "notify"));
         assert!(!effects.iter().any(|x| x[0] == "send"));
-        let (_, effects) = simulate(json!({"action":["manual","(415) 555-0102"]}), json!([]));
+        let (_, effects) = simulate(json!({"action":["manual","(415) 555-0102"],"override":true}), json!([]));
         assert!(s(&effects[0][1]).contains("ai_takeover_mode='OFF'"));
         assert_eq!(effects[1][2][0], "+14155550102");
+        let (_, effects) = simulate(json!({"action":["manual","(415) 555-0102"]}), json!([]));
+        assert!(!s(&effects[0][1]).contains("ai_takeover_mode"));
+        assert!(s(&effects[0][1]).contains("streak=0"));
     }
 }

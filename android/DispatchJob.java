@@ -21,7 +21,7 @@ public final class DispatchJob extends JobService {
     private native String dispatch(String input);
     Object run(JSONArray action)throws Exception{
       JSONObject packet=j("action",action,"primary",Delivery.primary(c),"hold",p.getBoolean("localJunk",true),
-          "strict",on("strictArea"),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
+          "strict",on("strictArea"),"override",on("manualOverride"),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
           "now",System.currentTimeMillis(),"jitter",ThreadLocalRandom.current().nextInt(10001));
       JSONObject result=new JSONObject("{\"data\":"+dispatch(packet.toString())+"}");
       Object data=result.get("data");
@@ -93,11 +93,26 @@ public final class DispatchJob extends JobService {
     String provider=get("preferred");
     return Models.request(provider,get("model"+provider),on("responses"),prompt,false,route,true);
   }
+  // Per-conversation AI status the thread screen shows: generating, scheduled, sent or failed with a reason.
+  static void status(Context c,String phone,String text){
+    p.edit().putString("ai:"+phone,java.text.DateFormat.getTimeInstance(3).format(new java.util.Date())+" · "+text).apply();
+    refresh(c);
+  }
   private static void reply(Context c,JSONArray job)throws Exception{
-    Object prompt=change(c,a("step",job));
-    if(prompt instanceof JSONArray){
-      String answer=model(c,(JSONArray)prompt);
-      change(c,a("step",job,answer));
+    String phone=job.getString(0);
+    try{
+      Object prompt=change(c,a("step",job));
+      if(prompt instanceof JSONArray){
+        status(c,phone,"Generating reply…");
+        String answer=model(c,(JSONArray)prompt);
+        change(c,a("step",job,answer));
+        JSONArray left=query("SELECT response FROM replies WHERE phone=? AND response<>''",phone);
+        status(c,phone,left.length()>0?"Reply ready, sending shortly":"Reply done");
+      }else if(!job.getString(3).isEmpty())status(c,phone,"Reply sent");
+    }catch(Exception e){
+      String why=e.getMessage();
+      status(c,phone,"Failed: "+(why==null||why.isEmpty()?e.getClass().getSimpleName():why));
+      throw e;
     }
     refresh(c);
   }

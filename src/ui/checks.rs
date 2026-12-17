@@ -30,17 +30,24 @@ fn navigation_and_storage_queries_follow_the_screen() {
         let next = ui(act, json!({}), json!({}), json!([]));
         assert_eq!(next["view"]["state"]["page"], key);
     }
-    assert_eq!(button_action(root, "Test").unwrap(), json!(["test"]));
-    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk","thread":"test","source":"Sent"},"prefs":{"group":true},"replies":[[[0]],[]]});
+    assert_eq!(button_action(root, "New message").unwrap(), json!(["compose"]));
+    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[[0]],[]]});
     let v = preview(&q).unwrap();
-    let stmt = &v["calls"][0];
+    assert_eq!(v["calls"][0], json!(["contactSearch", "a' OR 1=1"]));
+    let stmt = &v["calls"][1];
     assert!(s(&stmt[1]).contains("category=4"));
     assert!(!s(&stmt[1]).contains("OR 1=1"));
-    assert_eq!(stmt[2], json!(["test", "SMS", "a' OR 1=1", "a' OR 1=1"]));
+    assert_eq!(stmt[2], json!(["a' OR 1=1", "a' OR 1=1", "[]"]));
 }
 #[test]
 fn per_screen_routes_are_wired() {
-    let settings = event(json!(["settings"]));
+    let groups = event(json!(["settings"]));
+    let mut settings = vec![];
+    for name in ["Notifications", "AI replies", "Spam filtering", "Privacy", "Setup & access", "Data & diagnostics"] {
+        assert!(groups.to_string().contains(name));
+        settings.push(event(json!(["settingsGroup", name])));
+    }
+    let settings = json!(settings);
     for (title, op) in [
         ("Models", "models"),
         ("Smart filtering", "smart"),

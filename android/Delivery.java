@@ -12,8 +12,25 @@ import java.util.*;
 import org.json.*;
 
 public final class Delivery extends BroadcastReceiver {
+  // RoleManager is the authority for the SMS role; Telephony's cached default can lag behind it.
   static boolean primary(Context c) {
+    android.app.role.RoleManager roles = c.getSystemService(android.app.role.RoleManager.class);
+    if (roles != null && roles.isRoleAvailable(android.app.role.RoleManager.ROLE_SMS))
+      return roles.isRoleHeld(android.app.role.RoleManager.ROLE_SMS);
     return c.getPackageName().equals(Telephony.Sms.getDefaultSmsPackage(c));
+  }
+
+  // Texts that finished while the role check was wrong stayed out of the system inbox; junk stays quarantined.
+  static int recoverHeld(Context c) throws Exception {
+    if (!primary(c)) return 0;
+    org.json.JSONArray rows = Core.query("SELECT m.sender,m.body,m.stamp,l.subscription,m.id FROM local_sms l JOIN messages m ON m.id=l.message_id"
+        + " WHERE m.category!=4 AND NOT EXISTS(SELECT 1 FROM delivery d WHERE d.id=l.message_id)");
+    for (int i = 0; i < rows.length(); i++) {
+      org.json.JSONArray m = rows.getJSONArray(i);
+      incoming(c, m.getString(0), m.getString(1), m.getLong(2), m.getInt(3));
+      Core.db.execSQL("DELETE FROM local_sms WHERE message_id=?", new Object[] {m.getLong(4)});
+    }
+    return rows.length();
   }
 
   static void incoming(Context c, String sender, String body, long time, int sub) {
@@ -35,7 +52,7 @@ public final class Delivery extends BroadcastReceiver {
   static void sendNow(Context c,String number,String body)throws Exception{
     invoke("compose_check","number",number);
     number=DispatchJob.norm(number);
-    if (!primary(c)) throw new Exception("Choose Spam Denied as the SMS app to send directly");
+    boolean owner = primary(c);
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
     SmsManager sm = SmsManager.getDefault();
@@ -51,15 +68,18 @@ public final class Delivery extends BroadcastReceiver {
     record.put("type", Telephony.Sms.MESSAGE_TYPE_OUTBOX);
     Uri uri = null;
     try {
-      uri = c.getContentResolver().insert(Telephony.Sms.CONTENT_URI, record);
-      if (uri == null) throw new Exception("System outbox unavailable");
+      // Only the default SMS app writes the provider. Android records texts sent by other apps itself.
+      if (owner) {
+        uri = c.getContentResolver().insert(Telephony.Sms.CONTENT_URI, record);
+        if (uri == null) throw new Exception("System outbox unavailable");
+      }
       ArrayList<PendingIntent> callbacks = new ArrayList<>();
       for (int i = 0; i < parts.size(); i++) {
         Intent result =
             new Intent(c, Delivery.class)
                 .setData(Uri.parse("localfilter://sent/" + id + "/" + i))
                 .putExtra("id", id)
-                .putExtra("uri", uri.toString())
+                .putExtra("uri", uri == null ? "" : uri.toString())
                 .putExtra("count", parts.size());
         callbacks.add(
             PendingIntent.getBroadcast(
@@ -93,7 +113,8 @@ public final class Delivery extends BroadcastReceiver {
       boolean ok = getResultCode() == Activity.RESULT_OK;
       if (!ok || n + 1 >= data.getIntExtra("count", 1)) {
         p.edit().putInt(key, -1).apply();
-        finish(c, id, Uri.parse(data.getStringExtra("uri")), ok);
+        String uri = data.getStringExtra("uri");
+        finish(c, id, uri == null || uri.isEmpty() ? null : Uri.parse(uri), ok);
       } else p.edit().putInt(key, n + 1).apply();
     } catch (Exception e) {
       error(c, e);

@@ -169,7 +169,7 @@ public class Panel extends Activity {
 
   Dialog popup(String name, LinearLayout l) {
     Dialog d = new Dialog(this);
-    d.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    privacy(d.getWindow());
     d.requestWindowFeature(Window.FEATURE_NO_TITLE);
     LinearLayout top = box(true);
     TextView title = label(name, 20, INK);
@@ -280,12 +280,31 @@ public class Panel extends Activity {
         case "dispatch":event(f,e.getJSONArray(1));break;
         case "task":task(f,e.getJSONArray(1));break;
         case "toast":toast(e.getString(1));break;
+        case "toEnd":scrolls.remove(viewKey());scrollKey=null;break;
         case "exit":super.onBackPressed();break;
         default:throw new Exception("Unknown view operation");
       }
     }
   }
   void show(){if(root!=null&&!isDestroyed()) safe(()->event(home,a("main")));}
+  // Screenshots and screen recording are allowed unless the user turns on the privacy option.
+  static void privacy(Window w){
+    if(on("privacyScreen"))w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+  }
+  // Scroll positions per list or conversation, so returning to a view lands where the user left it.
+  final HashMap<String,Integer> scrolls=new HashMap<>();
+  ScrollView scroller;View scrolled;String scrollKey;boolean bottomAnchored;
+  JSONArray moreAction;boolean moreAtTop,loadingMore,placed;
+  String viewKey(){
+    return state.optString("page")+"|"+state.optString("filter")+"|"+state.optString("search")+"|"+state.optString("thread");
+  }
+  void remember(){
+    // A redraw before the last view was placed would save its unscrolled top as the user's position.
+    if(scroller==null||scrollKey==null||!placed)return;
+    int y=scroller.getScrollY();
+    scrolls.put(scrollKey,bottomAnchored?scrolled.getHeight()-y:y);
+  }
   void draw(JSONArray e)throws Exception {
     Frame next=new Frame();
     LinearLayout header=box(true),contents=box(false);
@@ -295,8 +314,26 @@ public class Panel extends Activity {
       JSONArray icon=icons.getJSONArray(i);
       header.addView(iconButton(icon.getString(0),icon.getString(1),()->event(next,icon.getJSONArray(2))));
     }
+    remember();
+    // Lists keep their place; a conversation reopens at its newest message.
+    if(scrollKey!=null&&!scrollKey.endsWith("|")&&!scrollKey.equals(viewKey()))scrolls.remove(scrollKey);
+    moreAction=null;loadingMore=false;
+    privacy(getWindow());
     render(next,contents,e.getJSONArray(2));
     ScrollView sc=new ScrollView(this);sc.addView(contents);sc.setFillViewport(true);
+    String key=viewKey();boolean thread=!state.optString("thread").isEmpty();
+    Integer saved=scrolls.get(key);
+    scroller=sc;scrolled=contents;scrollKey=key;bottomAnchored=thread;placed=false;
+    sc.post(()->{
+      if(saved!=null)sc.scrollTo(0,thread?contents.getHeight()-saved:saved);
+      else if(thread)sc.scrollTo(0,contents.getHeight());
+      if(sc==scroller)placed=true;
+      sc.setOnScrollChangeListener((v,x,y,ox,oy)->{
+        if(moreAction==null||loadingMore||sc!=scroller)return;
+        boolean edge=moreAtTop?y<dp(240):y+sc.getHeight()>=contents.getHeight()-dp(600);
+        if(edge){loadingMore=true;safe(()->event(home,moreAction));}
+      });
+    });
     View tabs=node(next,e.getJSONArray(3)),bottom=node(next,e.getJSONArray(4));
     home=next;
     root.removeAllViews();add(root,header);divider(root);
@@ -428,6 +465,26 @@ public class Panel extends Activity {
         TextView time=single(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(5)))+"   ·   "+n.getString(6),11,SOFT,false);
         time.setPadding(dp(8),0,dp(8),dp(3));card.addView(time);
         card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));return card;}
+      case "more":{
+        moreAction=n.getJSONArray(1);moreAtTop="top".equals(n.optString(2));
+        TextView t=label("Loading more…",12,SOFT);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));
+        return t;}
+      case "stack":{
+        LinearLayout l=box(false);render(f,l,n.getJSONArray(1));return l;}
+      case "bubble":{
+        boolean out=n.getBoolean(3);
+        LinearLayout wrap=box(false);wrap.setGravity(out?Gravity.END:Gravity.START);
+        LinearLayout b=box(false);b.setPadding(dp(12),dp(8),dp(12),dp(8));
+        b.setBackground(surface(out?0xff7c4dff:0xff2b2d31,22));
+        int max=(int)(getResources().getDisplayMetrics().widthPixels*0.78);
+        TextView body=label(name,16,Color.WHITE);body.setMaxWidth(max);b.addView(body);
+        String status=n.optString(6);
+        TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,out?0xccffffff:(n.getInt(4)==4?tint[4]:SOFT));
+        b.addView(time);
+        b.setOnClickListener(v->safe(()->event(f,n.getJSONArray(5))));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMargins(0,dp(3),0,dp(3));
+        lp.gravity=out?Gravity.END:Gravity.START;
+        wrap.addView(b,lp);return wrap;}
       case "empty":{
         LinearLayout l=box(false);l.setGravity(Gravity.CENTER);l.setPadding(0,dp(66),0,dp(66));
         ImageView icon=new ImageView(this);
@@ -456,7 +513,7 @@ public class Panel extends Activity {
     init(this);
     getWindow().setStatusBarColor(BG);
     getWindow().setNavigationBarColor(BG);
-    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+    privacy(getWindow());
     root = box(false);
     root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
         new int[] {BG, 0xff0b1e2d, 0xff050f1b}));
@@ -485,7 +542,7 @@ public class Panel extends Activity {
       String addr=getIntent().getData().getSchemeSpecificPart().split("\\?",-1)[0];
       safe(()->event(home,a("compose",addr,getIntent().getStringExtra("sms_body"))));
     }else if(!on("intro2")){
-      p.edit().putBoolean("intro",true).apply();
+      p.edit().putBoolean("intro",true).putBoolean("intro2",true).apply();
       safe(()->event(home,a("welcome")));
     }
   }
@@ -513,10 +570,11 @@ public class Panel extends Activity {
 
   static final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
   void syncSms(){
-    if(!granted("READ_SMS")||!Delivery.primary(this)||!syncing.compareAndSet(false,true))return;
+    if(!granted("READ_SMS")||!syncing.compareAndSet(false,true))return;
     Context app=getApplicationContext();
     io.execute(()->{
       try{
+        Delivery.recoverHeld(app);
         int count=history(app,true);
         if(count>0)refresh(app);
       }catch(Exception e){error(app,e);}
