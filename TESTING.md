@@ -1,6 +1,17 @@
-# Spam Denied 0.01.003 verification
+# Spam Denied 0.01.004 verification
 
-[Spam-Denied-0.01.003.apk](distribution/Spam-Denied-0.01.003.apk) uses package local.filter, version 0.01.003, version code 13, signed with the same release certificate as 0.01.002 (SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68), so it installs over 0.01.002. [Install and migration](README.md).
+[Spam-Denied-0.01.004.apk](distribution/Spam-Denied-0.01.004.apk) uses package local.filter, version 0.01.004, version code 14, signed with the same release certificate as 0.01.002 and 0.01.003 (SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68), so it installs directly over 0.01.003. [Install and migration](README.md).
+
+## 0.01.004 emulator verification
+
+Android 15 (API 35) x86-64 emulator with synthetic contacts and SMS. Rust: 142 lib tests pass (`cargo test --locked`) plus 2 packaging tests (`cd pack && cargo test`), including real-SQLite behavior tests in `src/engine/store_tests.rs` and `src/ui/threads_tests.rs`. Zero-stub audit confirmed zero TODO/FIXME/unimplemented stubs across `src/` and `android/`.
+
+- **Upgrade in place (`0.01.003` → `0.01.004`):** Installed signed `0.01.004` directly over signed `0.01.003` (`adb install -r`). Existing conversations, messages, rules and automations survived SQLite v8 additive migration.
+- **Smart bubble entity detection & tap actions:** Street addresses, dates/times, URLs, emails and phone numbers are detected in pure Rust (`src/entities.rs`) and rendered as clickable spans plus one-tap `Open in Maps` (`geo:0,0?q=...`) and `Add to Calendar` (`Intent.ACTION_INSERT` on `CalendarContract.Events.CONTENT_URI`) chips inside bubbles without breaking tap-to-select.
+- **Full MMS, any-file attachments, pure-Rust PDF/DOCX extraction & AI reading attachments:** Pure-Rust RFC 1951 Inflate/zlib + ZIP/DOCX + PDF text extractor (`src/docs.rs`) extracts text from PDF, DOCX, TXT, MD and CSV attachments into SQLite `attachments` and includes extracted attachment text and voice transcripts in AI conversation context (`delivery.rs`). Outgoing MMS writes to Android's `content://mms` when default SMS app. C5 Knowledge Base imports PDF and DOCX directly. Inline voice-note recording, playback and transcript rendering live inside conversation bubbles.
+- **Calendar integration (C12):** `READ_CALENDAR` / `WRITE_CALENDAR` runtime permission flow with `CalendarBridge` (`CalendarContract`) for availability listing and event creation, with graceful fallback to the Calendar app when denied.
+- **Everyday Google / Samsung / Apple Messages parity:** Pin to top (`📌` + pinned sort order), Archive tab & auto-unarchive on new text, Mute notifications per thread (`🔇`), Mark read/unread, Delete thread (with confirmation), configurable Swipe left/right actions, Group rename & member list, Star/bookmark messages (`★` + Starred filter), Forward message, Delete single message (with confirmation), View details (delivery status, SIM, attachments), SMS delivery reports toggle, Scheduled send (durable via `DispatchJob` timer, visible & cancelable in thread), persistent per-thread Drafts (`Draft: ...` preview surviving restart), `+` attach menu (File/Doc, Voice note, Contact, Location pin, Schedule send, Calendar), and Search filter chips (`All`, `Unread`, `Starred`, `Attachments`, `Links`, `Known`, `Unknown`) preserving scoped search.
+- **Device-only items not provable on the emulator:** real carrier MMSC delivery and carrier delivery-report PDUs; real third-party chat-app `RemoteInput` replies; physical microphone voice recording quality; user-granted `SCHEDULE_EXACT_ALARM`; multi-SIM subscription selection; screened-call transcription.
 
 ## 0.01.003 emulator verification
 
