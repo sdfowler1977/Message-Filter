@@ -189,7 +189,7 @@ impl Ui<'_> {
             "welcome" | "check50" | "wizardReport" | "presets" | "finishSetup" | "queue"
             | "resolve" | "calls" | "prefixes" | "prefixSave" | "prefixDelete" | "feeds"
             | "feedLoad" | "feedRemove" | "lookup" | "lookupRun" | "agent" | "agentSave"
-            | "suggest_replies" | "replyRemote" | "media" | "screenRole" | "contacts"
+            | "suggest_replies" | "replyRemote" | "media" | "transcribe" | "screenRole" | "contacts"
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
             | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,

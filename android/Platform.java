@@ -163,7 +163,11 @@ final class Platform {
         return list;
       }
       case "retrieve":MediaFiles.retrieve(c,r.getLong(1));break;
-      case "carrierParts":return MediaFiles.parts(c,r.getLong(1));
+      case "carrierParts":{
+        JSONArray list=MediaFiles.parts(c,r.getLong(1));
+        for(int i=0;i<list.length();i++)list.getJSONArray(i).put(get("transcript:carrier:"+r.getLong(1)+"."+i));
+        return list;
+      }
       case "carrierView":{
         Uri part=MediaFiles.uri(c,r.getLong(1)+"."+r.getInt(2));
         Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(part,r.getString(3)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -175,7 +179,7 @@ final class Platform {
           if(parts!=null)while(parts.moveToNext()&&list.length()<150){
             String mime=parts.getString(1);
             if(mime==null||!(mime.startsWith("image/")||mime.startsWith("video/")||mime.startsWith("audio/")||mime.equals("application/pdf")||mime.equals("text/x-vcard")))continue;
-            list.put(a(parts.getLong(0),mime,parts.isNull(2)?parts.isNull(3)?"Attachment":parts.getString(3):parts.getString(2)));
+            list.put(a(parts.getLong(0),mime,parts.isNull(2)?parts.isNull(3)?"Attachment":parts.getString(3):parts.getString(2),get("transcript:part"+parts.getLong(0))));
           }
         }return list;
       }
@@ -257,6 +261,11 @@ final class Platform {
       case "speak":speak(c,r.getString(1));break;
       case "listen":c.listen();break;
       case "attach":c.attach();break;
+      case "transcribe":{
+        String key=r.getString(1);
+        Uri audio=key.startsWith("part")?ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(key.substring(4))):MediaFiles.uri(c,key.substring(8));
+        Transcribe.run(c,audio,key);break;
+      }
       case "blockSync":{JSONObject done=blockSync(c);return done==null?JSONObject.NULL:done;}
       case "dropAttachment":p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();break;
       case "sendMms":Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3));break;

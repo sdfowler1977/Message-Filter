@@ -137,7 +137,14 @@ impl Ui<'_> {
  let mut n=vec![];
  for (i,r) in items(&rows).iter().enumerate(){
  if r[0]=="text/plain"{n.push(label(s(&r[3]),17,"select"))}
- else{n.push(button(format!("Open {} · {} bytes",s(&r[0]),r[2]),json!(["carrierView",a[1],i,r[0]])))}
+ else{
+ n.push(button(format!("Open {} · {} bytes",s(&r[0]),r[2]),json!(["carrierView",a[1],i,r[0]])));
+ if s(&r[0]).starts_with("audio/"){
+ let said=s(&r[4]);
+ if said.is_empty(){n.push(button("Transcribe on this phone",json!(["transcribe",format!("carrier:{}.{i}",a[1])])))}
+ else{n.push(note(format!("Transcript: {said}")))}
+ }
+ }
  }
  self.show("Multimedia message",n)},
  "media"=>{if !self.read_access(false)?{return Ok(())}
@@ -149,10 +156,18 @@ impl Ui<'_> {
  else{n.push(button(format!("Download MMS  {}",s(&r[1])),task(json!(["retrieve",r[0]]))))}
  }
  let rows=match self.call(json!(["parts"])){Ok(rows)=>rows,Err(e)=>{n.push(note(e));json!([])}};
- for r in items(&rows){n.push(button(format!("{} · {}",s(&r[1]),s(&r[2])),json!(["showPart",r[0],r[1]])))}
+ for r in items(&rows){
+ n.push(button(format!("{} · {}",s(&r[1]),s(&r[2])),json!(["showPart",r[0],r[1]])));
+ if s(&r[1]).starts_with("audio/"){
+ let said=s(&r[3]);
+ if said.is_empty(){n.push(button("Transcribe on this phone",json!(["transcribe",format!("part{}",r[0])])))}
+ else{n.push(note(format!("Transcript: {said}")))}
+ }
+ }
  if items(&rows).is_empty(){n.push(note("No downloaded attachments found"))}
  self.show("MMS attachments",n)},
  "screenRole"|"contacts"|"showPart"|"carrierView"=>{self.call(a.clone())?;},
+ "transcribe"=>{self.call(a.clone())?;self.toast("Transcribing with on-device speech recognition");self.close(1);self.refresh();},
  _=>return Err("Unknown phone action".into())
  }
         Ok(())
