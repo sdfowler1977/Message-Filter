@@ -38,6 +38,12 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Optional rule: skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
     ("Instructions for AI replies · how the AI replies, rules", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI setup assistant", "AI", "assistantSetup", ""),
+    ("Automations · keyword replies, away message, menus, follow-ups, knowledge answers", "Automations", "automations", ""),
+    ("Opt-outs · STOP and START", "Automations", "autoOptOuts", ""),
+    ("Owner commands · control by text", "Automations", "autoOwner", ""),
+    ("Guardrails · optional checks on automated replies", "Automations", "autoGuard", ""),
+    ("Reply library · saved replies", "Automations", "autoLibrary", ""),
+    ("Automation simulator · try a message", "Automations", "autoSim", ""),
     ("Optional: hide numbers, links and emails from AI models on other computers · privacy mask", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
@@ -151,6 +157,7 @@ impl Ui<'_> {
                         row("Filter", f, json!(["threadGroup", "Filter"])),
                         row("Message", m, json!(["threadGroup", "Message"])),
                         row("AI", ai, json!(["threadGroup", "AI"])),
+                        row("Automations", "Follow-ups, takeover and what automations remember".into(), json!(["autoThread", thread])),
                         button("Reset all to global", json!(["threadReset"])),
                     ],
                 );
@@ -165,6 +172,7 @@ impl Ui<'_> {
                         row("Filter", f, json!(["settingsGroup", "Filter"])),
                         row("Message", m, json!(["settingsGroup", "Message"])),
                         row("AI", ai, json!(["settingsGroup", "AI"])),
+                        row("Automations", "Keyword replies, menus, follow-ups, away messages and more".into(), json!(["automations"])),
                         note("Open a conversation and use its menu for settings that apply to that conversation only."),
                     ],
                 );

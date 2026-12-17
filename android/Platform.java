@@ -66,6 +66,11 @@ final class Platform {
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
     out.put("aiInstructions",get("aiInstructions"));
     out.put("attachName",get("attachName"));
+    out.put("engine",new JSONObject(p.getString("engine","{}")));
+    out.put("now",System.currentTimeMillis());
+    out.put("zone",TimeZone.getDefault().getOffset(System.currentTimeMillis())/60000);
+    AlarmManager am=c.getSystemService(AlarmManager.class);
+    out.put("exactAlarms",am!=null&&am.canScheduleExactAlarms());
     String undo=get("setupUndo");
     out.put("setupUndo",undo.startsWith("[")?new JSONArray(undo):new JSONArray());
     return out;
@@ -261,6 +266,8 @@ final class Platform {
       case "speak":speak(c,r.getString(1));break;
       case "listen":c.listen();break;
       case "attach":c.attach();break;
+      case "pickText":c.pickText(r.getString(1));break;
+      case "saveText":c.saveText(r.getString(1),r.getString(2));break;
       case "transcribe":{
         String key=r.getString(1);
         Uri audio=key.startsWith("part")?ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(key.substring(4))):MediaFiles.uri(c,key.substring(8));

@@ -207,7 +207,8 @@ impl Ui<'_> {
             "SELECT count(*) FROM rules WHERE enabled=1 AND kind NOT IN ('Calls','PresetArchive')",
             json!([]),
         )?;
-        let p = &self.p;
+        let snapshot = self.p.clone();
+        let p = &snapshot;
         let f = &p["filters"];
         let smart = f["automatic"] != false && f["smart"] != false;
         let mut info = format!(
@@ -228,6 +229,30 @@ impl Ui<'_> {
         ] {
             info.push_str(&format!("\n{t}    {}", if b { "on" } else { "off" }));
         }
+        let fields = self.p.as_object().map(|o| o.len()).unwrap_or(0) + self.p["filters"].as_object().map(|o| o.len()).unwrap_or(0);
+        info.push_str(&format!("
+Live settings fields    {fields}"));
+        for (t, b) in [
+            ("Default SMS app", flag(&p["primary"])),
+            ("Call screening role", flag(&p["screening"])),
+            ("Send permission", flag(&p["send"])),
+            ("Exact alarms for automations", flag(&p["exactAlarms"])),
+        ] {
+            info.push_str(&format!("
+{t}    {}", if b { "yes" } else { "no" }));
+        }
+        let e = self.engine_prefs();
+        let flows = self.query("SELECT count(*),coalesce(sum(enabled),0) FROM flows", json!([])).unwrap_or_else(|_| json!([[0, 0]]));
+        let timers = self.query("SELECT count(*) FROM engine_timers WHERE claimed=0", json!([])).unwrap_or_else(|_| json!([[0]]));
+        info.push_str(&format!(
+            "
+Automations    {} on of {} · {} scheduled{}{}",
+            num(&flows[0][1]),
+            num(&flows[0][0]),
+            num(&timers[0][0]),
+            if e["paused"] == true { " · paused" } else { "" },
+            if e["dry"] == true { " · dry run" } else { "" }
+        ));
         for (t, k) in [("Device", "device"), ("Last issue", "last")] {
             if !s(&p[k]).is_empty() {
                 info.push_str(&format!("\n{t}    {}", s(&p[k])));
@@ -277,16 +302,20 @@ impl Ui<'_> {
                     );
                 }
             }
-            "aiLimit" => self.show(
-                "AI replies in a row",
-                [1, 3, 5, 10, 0]
-                    .iter()
-                    .map(|n| button(if *n == 0 { "Unlimited".to_owned() } else { n.to_string() }, json!(["aiLimitSet", n])))
-                    .chain([note("After this many AI replies without a reply from you, the AI pauses and says so in the conversation.")])
-                    .collect(),
-            ),
+            "aiLimit" => {
+                let now = self.p["aiMaxReplies"].as_i64().unwrap_or(3);
+                self.show(
+                    "AI replies in a row",
+                    vec![
+                        json!(["slider", "aiLimitValue", "Replies before the AI pauses (0 is unlimited)", 0, 20, now, ""]),
+                        primary("Save", json!(["aiLimitSet", null])),
+                        note("After this many AI replies without a reply from you, the AI pauses and says so in the conversation."),
+                    ],
+                );
+            }
             "aiLimitSet" => {
-                self.store(json!({"aiMaxReplies": a[1]}))?;
+                let n = if a[1].is_number() { a[1].clone() } else { json!(self.fields["aiLimitValue"].as_i64().unwrap_or(3).clamp(0, 20)) };
+                self.store(json!({"aiMaxReplies": n}))?;
                 self.close(1);
                 self.refresh();
             }
@@ -309,6 +338,7 @@ impl Ui<'_> {
                     button("Encrypted backup", json!(["password", 2])),
                     button("Merge backup", json!(["password", 4])),
                     button("Export configuration", json!(["document", 3])),
+                    button("Export automations", json!(["autoExport"])),
                 ],
             ),
             "import" => {

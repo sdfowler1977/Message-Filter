@@ -1,3 +1,4 @@
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
 //! The automation engine: events, channels, matching, templates, flows, guards,
 //! proposals, knowledge and insight. Pure logic; the store drives it through host effects.
 pub mod event;
@@ -9,7 +10,6 @@ pub mod matcher;
 pub mod proposer;
 pub mod segments;
 pub mod template;
-#[cfg_attr(not(any(test, target_os = "android")), allow(dead_code))]
 pub mod store;
 #[cfg(test)]
 mod store_tests;

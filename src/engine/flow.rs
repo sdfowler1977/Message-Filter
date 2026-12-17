@@ -245,7 +245,7 @@ fn scope(ev: &Event, f: &Facts, capture: &[String], state: &V) -> V {
     json!({"event": ev.to_json(), "now": f.now, "zone": f.zone, "capture": capture,
         "thread": {"slots": state["values"], "tags": state["tags"], "summary": state["summary"]},
         "lists": f.lists, "constants": f.settings["constants"], "previous": f.history.last().map(|h| h[1].clone()).unwrap_or(V::Null),
-        "replyCount": f.turn})
+        "replyCount": f.turn, "dryRun": f.dry})
 }
 
 /// Runs one flow for one event, from its start or from a resume point.
@@ -295,7 +295,7 @@ pub fn run(flow: &V, ev: &Event, f: &Facts, resume: Option<&str>) -> Outcome {
         let next = s(&n["next"]).to_string();
         let otherwise = s(&n["else"]).to_string();
         let sc = scope(ev, f, &capture, &out.state);
-        let mut step = |decision: &str, reason: String| json!({"node":id,"type":t,"decision":decision,"reason":reason});
+        let step = |decision: &str, reason: String| json!({"node":id,"type":t,"decision":decision,"reason":reason});
         let skip = |out: &mut Outcome, step: V, reason: &str, otherwise: &str| -> String {
             out.steps.push(step);
             if otherwise.is_empty() {
@@ -391,6 +391,12 @@ pub fn run(flow: &V, ev: &Event, f: &Facts, resume: Option<&str>) -> Outcome {
                     out.status = "waiting".into();
                     return out;
                 }
+            }
+            "Reply" | "Proposal" if f.ai_auto && n["evenWithAi"] != true => {
+                out.steps.push(step("skip", "this conversation's own AI auto-reply is answering".into()));
+                out.status = "skipped".into();
+                out.reason = "the conversation's AI auto-reply is on".into();
+                return out;
             }
             "Reply" => {
                 let texts: Vec<String> = list(&n["texts"]).iter().map(|x| s(x).to_string()).collect();

@@ -26,7 +26,23 @@ public class Panel extends Activity {
       AQUA = 0xff6ddbf0;
   static final int[] tint = {0xff97ccff, 0xffedc487, 0xffb9afff, 0xff83e4c1, 0xffffa6a5};
   LinearLayout root;
-  String pw="";
+  String pw="",textAction="",textOut="";
+  // Automation knowledge files and packages: the user picks the file, Rust reads the text.
+  void pickText(String action){
+    textAction=action;
+    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+      .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"text/*","application/json","text/csv","text/markdown","text/comma-separated-values"}),48);
+  }
+  void saveText(String name,String text){
+    textOut=text;
+    startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE,name),49);
+  }
+  String displayName(Uri uri){
+    try(android.database.Cursor q=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+      if(q!=null&&q.moveToFirst()&&q.getString(0)!=null)return q.getString(0);
+    }
+    return uri.getLastPathSegment();
+  }
   boolean active;
   JSONObject state=j();
   private native String dispatch(String packet);
@@ -202,6 +218,7 @@ public class Panel extends Activity {
         View control=e.getValue();
         if (control instanceof EditText) v.put(e.getKey(),((EditText)control).getText().toString());
         if (control instanceof Switch) v.put(e.getKey(),((Switch)control).isChecked());
+        if (control instanceof SeekBar) v.put(e.getKey(),((SeekBar)control).getProgress());
       }
       return v;
     }
@@ -543,6 +560,23 @@ public class Panel extends Activity {
           public void afterTextChanged(Editable s){f.changed();}
         });
         return t;}
+      // A native slider with a live value badge: ["slider", id, title, min, max, value, unit].
+      case "slider":{
+        LinearLayout l=box(false);
+        TextView title=label(n.getString(2),15,INK);
+        TextView badge=label("",15,AQUA);
+        LinearLayout top=box(true);weight(top,title);top.addView(badge);l.addView(top);
+        SeekBar bar=new SeekBar(this);
+        String unit=n.optString(6,"");
+        bar.setMin(n.getInt(3));bar.setMax(n.getInt(4));bar.setProgress(n.getInt(5));bar.setMinimumHeight(dp(48));
+        badge.setText(bar.getProgress()+unit);bar.setContentDescription(n.getString(2));
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+          public void onProgressChanged(SeekBar s,int v,boolean user){badge.setText(v+unit);if(user)f.changed();}
+          public void onStartTrackingTouch(SeekBar s){}
+          public void onStopTrackingTouch(SeekBar s){}
+        });
+        l.addView(bar);f.widgets.put(name,bar);
+        return l;}
       case "switch":{
         Switch t=new Switch(this);t.setText(n.getString(2));t.setTextColor(INK);
         t.setMinHeight(dp(48));t.setTextSize(16);t.setChecked(n.getBoolean(3));f.widgets.put(name,t);
@@ -800,6 +834,25 @@ public class Panel extends Activity {
       });return;
     }
     if(k==44){show();return;}
+    if(k==48){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
+        Uri uri=data.getData();
+        java.io.ByteArrayOutputStream buf=new java.io.ByteArrayOutputStream();
+        try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+          byte[] chunk=new byte[8192];int n;
+          while((n=in.read(chunk))>0){buf.write(chunk,0,n);if(buf.size()>2_000_000)throw new Exception("That file is larger than 2 MB");}
+        }
+        event(top(),a(textAction,displayName(uri),buf.toString("UTF-8")));
+      });
+      return;
+    }
+    if(k==49){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
+        try(java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){out.write(textOut.getBytes("UTF-8"));}
+        textOut="";toast("Automations exported");
+      });
+      return;
+    }
     if(k==47){
       if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->attached(data.getData()));
       return;

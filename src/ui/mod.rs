@@ -8,6 +8,7 @@ mod delivery;
 mod checks;
 #[cfg(test)]
 mod threads_tests;
+mod flows;
 mod history;
 mod inbox;
 mod menu;
@@ -191,6 +192,11 @@ impl Ui<'_> {
             | "feedLoad" | "feedRemove" | "lookup" | "lookupRun" | "agent" | "agentSave"
             | "suggest_replies" | "replyRemote" | "media" | "transcribe" | "screenRole" | "contacts"
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
+            x if x.starts_with("auto") && x != "autoReply" => self.automations(a)?,
+            "automations" => self.automations(a)?,
+            "pickKb" => {
+                self.call(json!(["pickText", "autoKbFile"]))?;
+            }
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
             | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,

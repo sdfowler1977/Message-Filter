@@ -758,3 +758,75 @@ fn report_spam_forwards_to_7726_blocks_and_moves_to_junk_in_one_tap() {
     drop(calls);
     assert_eq!(phone.sql("SELECT category FROM messages WHERE id=?", &json!([id]))[0][0], 4);
 }
+
+#[test]
+fn automations_are_built_from_templates_edited_tried_and_saved() {
+    let phone = Phone::new();
+    let prefs = json!({"filters":{},"now":1_797_169_200_000i64,"zone":-300});
+    let top = phone.screen(json!(["settings"]), json!({}), prefs.clone(), json!({})).unwrap();
+    assert!(all(&top["effects"], "button").iter().any(|b| b[2][0] == "automations"), "Settings reaches Automations");
+    let list = phone.screen(json!(["automations"]), json!({}), prefs.clone(), json!({})).unwrap();
+    let text = list.to_string();
+    assert!(text.contains("Built-in filter") && text.contains("New automation") && text.contains("Pause all automations"), "{text}");
+    let gallery = phone.screen(json!(["autoGallery"]), json!({}), prefs.clone(), json!({})).unwrap();
+    assert!(all(&gallery["effects"], "button").len() >= 8);
+    let made = phone.screen(json!(["autoTemplate", 0]), json!({}), prefs.clone(), json!({})).unwrap();
+    let editing = made["state"]["editing"].clone();
+    assert_eq!(editing["enabled"], false, "templates start off");
+    assert_eq!(editing["dry"], true, "templates start in dry run");
+    assert!(made.to_string().contains("Match · match"), "{made}");
+    let state = json!({"editing": editing});
+    let tried = phone.screen(json!(["autoTry"]), state.clone(), prefs.clone(), json!({"tryText":"how much is it?"})).unwrap();
+    assert!(tried.to_string().contains("Would send: Hi Sample, prices are on our menu"), "{tried}");
+    // Step editor round trip: change the reply text.
+    let step = phone.screen(json!(["autoStep", "reply"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert!(step.to_string().contains("segment"), "the reply step shows its SMS segment count");
+    let edited = phone.screen(json!(["autoStepSave", "reply"]), state.clone(), prefs.clone(), json!({"s_texts":"Prices start at $5","s_mode":"","s_gap":"","s_next":""})).unwrap();
+    assert_eq!(edited["state"]["editing"]["nodes"][2]["texts"], json!(["Prices start at $5"]));
+    let st2 = json!({"editing": edited["state"]["editing"]});
+    let fields = json!({"flowName":"Prices","flowPriority":"5","flowOn":true,"flowDry":false,"flowContinue":false});
+    phone.screen(json!(["autoSave"]), st2.clone(), prefs.clone(), fields.clone()).unwrap();
+    let saved = phone.sql("SELECT name,priority,enabled FROM flows", &json!([]));
+    assert_eq!(saved, json!([["Prices", 5, 1]]));
+    // A broken flow is explained, not saved.
+    let mut broken = st2["editing"].clone();
+    broken["nodes"][2]["next"] = json!("nowhere");
+    let bad = phone.screen(json!(["autoSave"]), json!({"editing":broken}), prefs.clone(), fields).unwrap();
+    assert!(bad.to_string().contains("'nowhere', which is not a step"), "{bad}");
+    // The simulator runs enabled automations and sends nothing.
+    let sim = phone.screen(json!(["autoSimRun"]), json!({}), prefs.clone(), json!({"simText":"price?","simFrom":"+15555550100"})).unwrap();
+    assert!(sim.to_string().contains("Would send: Prices start at $5"), "{sim}");
+    assert!(!phone.calls.borrow().iter().any(|c| c[0] == "engineSend"));
+}
+
+#[test]
+fn a_conversation_shows_and_cancels_its_follow_ups_and_takeover() {
+    let phone = Phone::new();
+    let prefs = json!({"filters":{},"now":1_797_169_200_000i64});
+    phone.exec("INSERT INTO flows(id,name,priority,enabled,body) VALUES('f1','Nudge',1,1,'{\"nodes\":[]}')", &json!([]));
+    phone.exec("INSERT INTO engine_timers(flow,key,node,due,kind,cancel_on_reply,event) VALUES('f1',?,'r2',?,'delay',1,'{}')", &json!([ALICE, 1_797_169_200_000i64 + 3_600_000]));
+    let state = json!({"thread": ALICE});
+    let menu = phone.screen(json!(["settings"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert!(all(&menu["effects"], "button").iter().any(|b| b[2][0] == "autoThread"));
+    let here = phone.screen(json!(["autoThread", ALICE]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert!(here.to_string().contains("Nudge · delay in 60 min"), "{here}");
+    let id = phone.sql("SELECT id FROM engine_timers", &json!([]))[0][0].clone();
+    phone.screen(json!(["autoCancel", id, ALICE]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT count(*) FROM engine_timers", &json!([])), json!([[0]]));
+    phone.screen(json!(["autoHandoff", ALICE, "Taken"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    let st = phone.sql("SELECT state FROM conv_state WHERE key=?", &json!([ALICE]));
+    assert!(s(&st[0][0]).contains("\"handoff\":\"Taken\""));
+}
+
+#[test]
+fn the_reply_limit_is_a_slider_and_live_config_counts_fields() {
+    let phone = Phone::new();
+    let prefs = json!({"filters":{"smart":true},"aiMaxReplies":5,"primary":true});
+    let sheet = phone.screen(json!(["aiLimit"]), json!({}), prefs.clone(), json!({})).unwrap();
+    let slider = all(&sheet["effects"], "slider")[0].clone();
+    assert_eq!((slider[3].clone(), slider[4].clone(), slider[5].clone()), (json!(0), json!(20), json!(5)));
+    phone.screen(json!(["aiLimitSet", null]), json!({}), prefs.clone(), json!({"aiLimitValue":7})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "save" && c[1]["aiMaxReplies"] == 7));
+    let diag = phone.screen(json!(["status"]), json!({}), prefs, json!({})).unwrap().to_string();
+    assert!(diag.contains("Live settings fields    4") && diag.contains("Default SMS app    yes") && diag.contains("Automations    0 on of 0"), "{diag}");
+}

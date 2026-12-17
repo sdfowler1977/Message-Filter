@@ -3,7 +3,7 @@ use super::event::Event;
 use super::flow::Facts;
 use super::matcher::{self, fold};
 use super::template::{clock, Rng};
-use serde_json::{json, Value as V};
+use serde_json::Value as V;
 
 fn s(v: &V) -> &str {
     v.as_str().unwrap_or("")
@@ -217,6 +217,7 @@ pub fn guardrails(g: &V, text: &str) -> Verdict {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn windows_wrap_overnight_and_respect_days() {
         // 2026-12-13 is a Sunday; 1_797_169_200_000 is 08:40 local at UTC-5.
