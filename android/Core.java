@@ -330,6 +330,12 @@ class Core {
       final long stored=id;
       DispatchJob.sms.execute(()->{try{DispatchJob.change(c,a("engine",stored));refresh(c);}catch(Exception e){error(c,e);}});
     }
+    if(sms){
+      try{
+        db.execSQL("UPDATE thread_meta SET archived=0 WHERE thread_key=? AND archived=1",new Object[]{sender});
+        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{sender});
+      }catch(Exception ignored){}
+    }
     if(sms && notify){
       if(wait){DispatchJob.schedule(c);Smart.drain(c);}
       else DispatchJob.finishMessage(c,id);
@@ -339,24 +345,50 @@ class Core {
 
   static void alert(Context c,long id,String sender,String body,int cat){
     if (!p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
+    try(Cursor mq=db.rawQuery("SELECT muted FROM thread_meta WHERE thread_key=?",new String[]{sender})){
+      if(mq.moveToFirst()&&mq.getInt(0)!=0)return;
+    }catch(Exception ignored){}
+    String displayName=sender;
+    try{
+      if(c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)==android.content.pm.PackageManager.PERMISSION_GRANTED){
+        try(Cursor cq=c.getContentResolver().query(
+            android.net.Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,android.net.Uri.encode(sender)),
+            new String[]{android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME},null,null,null)){
+          if(cq!=null&&cq.moveToFirst()&&cq.getString(0)!=null&&!cq.getString(0).isEmpty())displayName=cq.getString(0);
+        }
+      }
+    }catch(Exception ignored){}
     NotificationManager nm = c.getSystemService(NotificationManager.class);
     String channel = "sms" + cat;
     NotificationChannel ch = new NotificationChannel(channel, cats[cat], cat == 4 ? 2 : cat == 1 ? 3 : 4);
     ch.setLockscreenVisibility(Notification.VISIBILITY_PRIVATE);
     nm.createNotificationChannel(ch);
     int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+    int mutFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE;
     PendingIntent open =
         PendingIntent.getActivity(
             c, (int) id, new Intent(c, Notice.class).putExtra("row", id), flags);
+    Person person = new Person.Builder().setName(displayName).build();
+    Person me = new Person.Builder().setName("Me").build();
+    Notification.MessagingStyle style = new Notification.MessagingStyle(me)
+        .addMessage(body, System.currentTimeMillis(), person);
     Notification.Builder b =
         new Notification.Builder(c, channel)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(cats[cat] + " · " + sender)
+            .setContentTitle(displayName)
             .setContentText(body)
+            .setStyle(style)
             .setContentIntent(open)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setAutoCancel(true);
+    RemoteInput ri = new RemoteInput.Builder("reply_text").setLabel("Reply").build();
+    PendingIntent replyPi = PendingIntent.getBroadcast(
+        c, (int) id + 100000,
+        new Intent(c, Action.class).setAction("Reply").putExtra("row", id).putExtra("sender", sender),
+        mutFlags);
+    b.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Reply", replyPi)
+        .addRemoteInput(ri).build());
     for (String name : new String[] {"Read", "Trust"})
       b.addAction(
           new Notification.Action.Builder(

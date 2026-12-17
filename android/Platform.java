@@ -66,6 +66,18 @@ final class Platform {
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
     out.put("aiInstructions",get("aiInstructions"));
     out.put("attachName",get("attachName"));
+    JSONArray simsArr=new JSONArray();
+    try{
+      android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
+      if(sm!=null){
+        java.util.List<android.telephony.SubscriptionInfo> list=sm.getActiveSubscriptionInfoList();
+        if(list!=null)for(android.telephony.SubscriptionInfo si:list){
+          simsArr.put(j("id",si.getSubscriptionId(),"name",String.valueOf(si.getDisplayName())));
+        }
+      }
+    }catch(Exception ignored){}
+    out.put("sims",simsArr);
+    out.put("defaultSim",p.getInt("defaultSim",-1));
     out.put("engine",new JSONObject(p.getString("engine","{}")));
     out.put("now",System.currentTimeMillis());
     out.put("zone",TimeZone.getDefault().getOffset(System.currentTimeMillis())/60000);
@@ -278,7 +290,7 @@ final class Platform {
         Intent mi=new Intent(Intent.ACTION_VIEW,geo);
         try{c.startActivity(mi);}catch(Exception e){c.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://maps.google.com/?q="+Uri.encode(r.getString(1)))));}
         break;}
-      case "openCalendarInsert":CalendarBridge.openInsert(c,r.optString(1,""),r.optLong(2,0),r.optLong(3,0));break;
+      case "openCalendarInsert":CalendarBridge.openInsert(c,r.optString(1,""),r.optLong(2,0),r.optLong(3,0),r.optString(4,""));break;
       case "openUrl":c.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(r.getString(1))));break;
       case "openEmail":c.startActivity(new Intent(Intent.ACTION_SENDTO,Uri.parse("mailto:"+r.getString(1))));break;
       case "openDial":c.startActivity(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:"+r.getString(1))));break;

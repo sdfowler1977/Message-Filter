@@ -104,10 +104,11 @@ final class CalendarBridge {
     return j("ok", true, "eventId", ContentUris.parseId(uri), "calendarId", calId);
   }
 
-  static void openInsert(Activity a, String title, long startMs, long endMs) {
+  static void openInsert(Activity a, String title, long startMs, long endMs, String location) {
     Intent i = new Intent(Intent.ACTION_INSERT)
       .setData(CalendarContract.Events.CONTENT_URI)
       .putExtra(CalendarContract.Events.TITLE, title == null ? "" : title);
+    if (location != null && !location.isEmpty()) i.putExtra(CalendarContract.Events.EVENT_LOCATION, location);
     if (startMs > 0) {
       i.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs);
       i.putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs > startMs ? endMs : startMs + 3_600_000L);

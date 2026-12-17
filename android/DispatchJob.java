@@ -146,6 +146,9 @@ public final class DispatchJob extends JobService {
   }
 
   // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
+  static void rearm(Context c){
+    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));}catch(Exception ignored){}});
+  }
   static void engineAt(Context c,long due){
     long delay=Math.max(0,due-System.currentTimeMillis());
     JobInfo info=new JobInfo.Builder(ENGINE,new ComponentName(c,DispatchJob.class)).setPersisted(true)

@@ -84,8 +84,52 @@ public final class MediaFiles extends ContentProvider {
         try{
           init(c);File tmp=file(c,stamp+".tmp");
           if(code!=Activity.RESULT_OK||!tmp.renameTo(file(c,stamp+".pdu")))throw new IOException("MMS download failed ("+code+")");
-          parts(c,stamp);
+          JSONArray list=parts(c,stamp);
           p.edit().putString("mms"+stamp,"Ready").apply();
+          String parsed=mms(java.nio.file.Files.readAllBytes(file(c,stamp+".pdu").toPath()));
+          String from="Carrier";
+          if(parsed!=null&&!"null".equals(parsed)){
+            String f=new JSONObject(parsed).optString("from","");
+            if(!f.isEmpty())from=DispatchJob.norm(f);
+          }
+          StringBuilder textBody=new StringBuilder();
+          for(int i=0;i<list.length();i++){
+            JSONArray pt=list.getJSONArray(i);
+            if("text/plain".equals(pt.getString(0))){
+              if(textBody.length()>0)textBody.append("\n");
+              textBody.append(pt.optString(3,""));
+            }
+          }
+          String finalBody=textBody.length()>0?textBody.toString():"MMS attachment received";
+          long mid=-1;
+          try(Cursor q=db.rawQuery("SELECT id FROM messages WHERE stamp=? AND source='MMS' LIMIT 1",new String[]{Long.toString(stamp)})){
+            if(q.moveToFirst())mid=q.getLong(0);
+          }
+          if(mid<0)mid=Core.insert(from,finalBody,stamp,"MMS",j("category",0,"reason","MMS received"),0,0,0);
+          else db.execSQL("UPDATE messages SET sender=?,body=? WHERE id=?",new Object[]{from,finalBody,mid});
+          for(int i=0;i<list.length();i++){
+            JSONArray pt=list.getJSONArray(i);
+            String pmime=pt.getString(0);
+            if("text/plain".equals(pmime))continue;
+            String pname=pt.optString(4,"");
+            if(pname.isEmpty())pname="part-"+i+"."+pmime.substring(pmime.indexOf('/')+1);
+            String pfile=stamp+"."+i;
+            String extracted="";
+            try{
+              byte[] pb=java.nio.file.Files.readAllBytes(file(c,pfile).toPath());
+              if(pmime.startsWith("audio/")){
+                try{String tk="carrier:"+pfile;Transcribe.run(c,uri(c,pfile),tk);extracted=get("transcript:"+tk);}catch(Exception ignored){}
+              }else{
+                JSONObject ex=(JSONObject)invoke("extractDoc","name",pname,"mime",pmime,"data",android.util.Base64.encodeToString(pb,android.util.Base64.NO_WRAP));
+                if(ex!=null&&ex.optBoolean("ok"))extracted=ex.optString("text","");
+              }
+            }catch(Exception ignored){}
+            db.execSQL("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,?,?,?,?,?)",
+              new Object[]{mid,pname,pmime,pfile,extracted,stamp});
+          }
+          if(mid>0){
+            DispatchJob.finishMessage(c,mid);
+          }
         }catch(Exception e){p.edit().putString("mms"+stamp,"Download or format error").apply();error(c,e);}
         finally{Core.refresh(c);result.finish();}
       });

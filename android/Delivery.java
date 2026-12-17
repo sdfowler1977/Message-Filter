@@ -49,7 +49,7 @@ public final class Delivery extends BroadcastReceiver {
   static void send(Context c, String number, String body) throws Exception {
     synchronized(DispatchJob.class){DispatchJob.change(c,a("manual",number));sendNow(c,number,body);}
   }
-  static void sendNow(Context c,String number,String body)throws Exception{sendNow(c,number,body,-1);}
+  static void sendNow(Context c,String number,String body)throws Exception{sendNow(c,number,body,p.getInt("defaultSim",-1));}
   // sub chooses the SIM; -1 is the phone's default for texts.
   static void sendNow(Context c,String number,String body,int sub)throws Exception{
     invoke("compose_check","number",number);
@@ -122,7 +122,7 @@ public final class Delivery extends BroadcastReceiver {
       try(java.io.DataInputStream in=new java.io.DataInputStream(new java.io.FileInputStream(f))){in.readFully(data);}
     }
     long now=System.currentTimeMillis();
-    byte[] pdu=mmsEncode(j("to",nums,"text",text,"type",type,"id","T"+Long.toHexString(now)).toString(),data);
+    byte[] pdu=mmsEncode(j("to",nums,"text",text,"type",type,"name",name,"id","T"+Long.toHexString(now)).toString(),data);
     if(pdu==null)throw new Exception(text.trim().isEmpty()&&data.length==0?"Type a message or attach a file":"Could not build the MMS");
     try(java.io.FileOutputStream out=new java.io.FileOutputStream(MediaFiles.file(c,now+".send"))){out.write(pdu);}
     if(thread<=0){
@@ -132,6 +132,16 @@ public final class Delivery extends BroadcastReceiver {
     String body=text+(name.isEmpty()?"":(text.isEmpty()?"":"\n")+"\uD83D\uDCCE "+name);
     long id=insert(nums.getString(0),body,now,"Sent",j("category",0,"reason","Sending"),1,0,thread);
     if(id<0)throw new Exception("Already queued");
+    if(!file.isEmpty()){
+      String extracted="";
+      try{
+        JSONObject ex=(JSONObject)invoke("extractDoc","name",name,"mime",type,"data",android.util.Base64.encodeToString(data,android.util.Base64.NO_WRAP));
+        if(ex!=null&&ex.optBoolean("ok"))extracted=ex.optString("text","");
+      }catch(Exception ignored){}
+      db.execSQL("INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,?,?,?,?,?)",
+        new Object[]{id,name,type,file,extracted,now});
+    }
+    try{writeMmsSent(c,nums,text,name,type,data,thread,now);}catch(Exception ignored){}
     p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();
     Intent result=new Intent(c,Delivery.class).setData(Uri.parse("localfilter://mms/"+id)).putExtra("id",id).putExtra("uri","").putExtra("count",1);
     try{
@@ -252,13 +262,19 @@ public final class Delivery extends BroadcastReceiver {
         db.execSQL(
             "INSERT INTO media VALUES(?,?,?)",
             new Object[] {t, pdu, in.getIntExtra("subscription", -1)});
-        receive(
-            c,
-            "Carrier",
-            "Multimedia message available. Open MMS attachments to download it over your carrier network.",
-            t,
-            "SMS",
-            true);
+        String from = "Carrier";
+        try {
+          String parsed = mms(pdu);
+          if (parsed != null && !"null".equals(parsed)) {
+            String f = new JSONObject(parsed).optString("from", "");
+            if (!f.isEmpty()) from = DispatchJob.norm(f);
+          }
+        } catch (Exception ignored) {}
+        receive(c, from, "Multimedia message downloading…", t, "MMS", true);
+        if (primary(c)) {
+          final long ts = t;
+          io.execute(() -> { try { MediaFiles.retrieve(c, ts); } catch (Exception ignored) {} });
+        }
       } catch (Exception e) {
         error(c, e);
       }

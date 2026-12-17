@@ -464,11 +464,61 @@ public class Panel extends Activity {
       }
       type="image/jpeg";
     }
-    if(data.length>1000000)throw new Exception("That file is over the 1 MB MMS limit");
+    if(data.length>5_000_000)throw new Exception("That file is over the 5 MB limit");
+    if(data.length>1_000_000)toast("Attached ("+(data.length/1024)+" KB — larger than typical 1 MB carrier MMS limit)");
     String file=System.currentTimeMillis()+".att";
     try(java.io.FileOutputStream out=new java.io.FileOutputStream(MediaFiles.file(this,file))){out.write(data);}
     p.edit().putString("attachFile",file).putString("attachType",type).putString("attachName",name).apply();
     show();
+  }
+  String cameraFile="";
+  void takePhoto(){
+    try{
+      cameraFile=System.currentTimeMillis()+".jpg";
+      Intent i=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE)
+        .putExtra(android.provider.MediaStore.EXTRA_OUTPUT,MediaFiles.uri(this,cameraFile))
+        .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivityForResult(i,55);
+    }catch(Exception e){toast("Camera unavailable: "+e.getMessage());}
+  }
+  void openAttachment(String path,String mime){
+    try{
+      Uri u=MediaFiles.uri(this,path);
+      String mt=(mime==null||mime.isEmpty())?"*/*":mime;
+      Intent v=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mt).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivity(Intent.createChooser(v,"Open attachment"));
+    }catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
+  }
+  void permissionCalendar(){
+    requestPermissions(new String[]{"android.permission.READ_CALENDAR","android.permission.WRITE_CALENDAR"},1);
+  }
+  void shareGpsLocation(String thread){
+    try{
+      if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+        requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION},1);
+        toast("Grant location permission, then tap Share GPS location again.");
+        return;
+      }
+      android.location.LocationManager lm=(android.location.LocationManager)getSystemService(LOCATION_SERVICE);
+      android.location.Location loc=null;
+      if(lm!=null){
+        for(String prov:lm.getProviders(true)){
+          try{
+            android.location.Location l=lm.getLastKnownLocation(prov);
+            if(l!=null&&(loc==null||l.getTime()>loc.getTime()))loc=l;
+          }catch(Exception ignored){}
+        }
+      }
+      if(loc==null){toast("No GPS fix yet. Use Share location to enter a place.");return;}
+      String url=String.format(java.util.Locale.US,"https://maps.google.com/?q=%.6f,%.6f",loc.getLatitude(),loc.getLongitude());
+      if(composerField!=null){
+        String cur=composerField.getText().toString();
+        composerField.setText(cur.isEmpty()?url:cur+"\n"+url);
+        composerField.setSelection(composerField.length());
+      }
+      safe(()->event(top(),a("draftSave",thread,composerField!=null?composerField.getText().toString():url)));
+      toast("GPS location added to draft");
+    }catch(Exception e){toast("Location error: "+e.getMessage());}
   }
   void listen(){
     Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
@@ -731,9 +781,8 @@ public class Panel extends Activity {
           android.text.SpannableStringBuilder sb=new android.text.SpannableStringBuilder(name);
           for(int ei=0;ei<ents.length();ei++){
             JSONObject en=ents.optJSONObject(ei);if(en==null)continue;
-            String etxt=en.optString("text","");
-            int st=name.indexOf(etxt);if(st<0||etxt.isEmpty())continue;
-            int ed=Math.min(name.length(),st+etxt.length());
+            int st=en.optInt("start",-1),ed=en.optInt("end",-1);
+            if(st<0||ed<=st||ed>name.length())continue;
             final String ek=en.optString("kind"),ev=en.optString("value");
             final long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
             sb.setSpan(new android.text.style.ClickableSpan(){
@@ -751,12 +800,23 @@ public class Panel extends Activity {
             JSONObject en=ents.optJSONObject(ei);if(en==null)continue;
             String ek=en.optString("kind"),ev=en.optString("value");
             long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
-            if("address".equals(ek)||"date".equals(ek)){
-              TextView chip=label("address".equals(ek)?"Open in Maps":"Add to Calendar",12,BG);
+            if("address".equals(ek)||"date".equals(ek)||"otp".equals(ek)){
+              String lbl="address".equals(ek)?"Open in Maps":"date".equals(ek)?"Add to Calendar":"Copy code "+ev;
+              TextView chip=label(lbl,12,BG);
               chip.setBackground(surface(AQUA,12));chip.setPadding(dp(10),dp(4),dp(10),dp(4));
               chip.setOnClickListener(vw->safe(()->event(f,a("entityTap",ek,ev,es,ee,name))));
               LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-2,-2);clp.setMargins(0,dp(4),dp(6),0);
               chips.addView(chip,clp);
+            }else if("url".equals(ek)){
+              LinearLayout card=box(false);
+              card.setBackground(surface(0x28ffffff,10));card.setPadding(dp(8),dp(5),dp(8),dp(5));
+              String host=ev;
+              try{String h=Uri.parse(ev).getHost();if(h!=null&&!h.isEmpty())host=h;}catch(Exception ignored){}
+              card.addView(label("🔗 "+host,12,AQUA));
+              TextView uvw=label(ev.length()>64?ev.substring(0,64)+"…":ev,11,0xddeef5fc);uvw.setMaxWidth(max-dp(16));card.addView(uvw);
+              card.setOnClickListener(vw->safe(()->event(f,a("openUrl",ev))));
+              LinearLayout.LayoutParams ulp=new LinearLayout.LayoutParams(-2,-2);ulp.setMargins(0,dp(4),0,dp(2));
+              b.addView(card,ulp);
             }
           }
           if(chips.getChildCount()>0)b.addView(chips);
@@ -774,13 +834,43 @@ public class Panel extends Activity {
               if(!atxt.isEmpty()){
                 TextView tr=label("Transcript: "+atxt,13,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
               }
+            }else if(amime.startsWith("image/")){
+              try{
+                java.io.File imgf=MediaFiles.file(this,apath);
+                if(imgf.exists()){
+                  android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inSampleSize=4;
+                  android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeFile(imgf.getAbsolutePath(),o);
+                  if(bm!=null){
+                    ImageView iv=new ImageView(this);iv.setImageBitmap(bm);iv.setAdjustViewBounds(true);
+                    iv.setMaxWidth(max-dp(12));iv.setMaxHeight(dp(180));
+                    iv.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+                    LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-2,-2);ilp.setMargins(0,dp(4),0,dp(4));
+                    b.addView(iv,ilp);
+                  }
+                }
+              }catch(Exception ignored){}
+              TextView cap=label("🖼 "+aname+" · Tap to open",12,AQUA);cap.setPadding(0,dp(2),0,dp(2));
+              cap.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+              b.addView(cap);
             }else{
-              TextView doc=label("📄 "+aname,13,AQUA);doc.setPadding(0,dp(4),0,dp(2));b.addView(doc);
+              TextView doc=label("📄 "+aname+" · Tap to open",13,AQUA);doc.setPadding(0,dp(4),0,dp(2));
+              doc.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+              b.addView(doc);
               if(!atxt.isEmpty()){
                 String ex=atxt.length()>140?atxt.substring(0,140)+"…":atxt;
                 TextView tr=label(ex,12,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
               }
             }
+          }
+        }
+        if(n.optBoolean(11)){
+          long midRetry=n.optLong(12,0);
+          if(midRetry>0){
+            TextView retry=label("⚠ Not sent · Tap to retry",12,BG);
+            retry.setBackground(surface(tint[4],12));retry.setPadding(dp(10),dp(4),dp(10),dp(4));
+            retry.setOnClickListener(vw->safe(()->event(f,a("retryMessage",midRetry))));
+            LinearLayout.LayoutParams rlp=new LinearLayout.LayoutParams(-2,-2);rlp.setMargins(0,dp(4),0,dp(2));
+            b.addView(retry,rlp);
           }
         }
         String status=n.optString(6);
@@ -1021,6 +1111,17 @@ public class Panel extends Activity {
       if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
         try(java.io.OutputStream out=getContentResolver().openOutputStream(data.getData(),"wt")){out.write(textOut.getBytes("UTF-8"));}
         textOut="";toast("Automations exported");
+      });
+      return;
+    }
+    if(k==55){
+      if(result==RESULT_OK&&!cameraFile.isEmpty())safe(()->{
+        java.io.File cf=MediaFiles.file(this,cameraFile);
+        if(cf.exists()&&cf.length()>0){
+          p.edit().putString("attachFile",cameraFile).putString("attachType","image/jpeg").putString("attachName","photo.jpg").apply();
+          toast("Photo attached");
+          show();
+        }
       });
       return;
     }
