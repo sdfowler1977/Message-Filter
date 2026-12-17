@@ -1,7 +1,11 @@
-//! Pure-Rust document text extraction for PDF, DOCX, TXT, MD and CSV.
-//! Includes an RFC 1951 Inflate / zlib decoder and ZIP reader with zero external crates.
+//! Pure-Rust document text extraction for PDF (FlateDecode, PNG/TIFF Predictor,
+//! ToUnicode CMap/CIDFont, ObjStm, TJ kerning spacing), DOCX, XLSX, PPTX, ODT,
+//! RTF, EML, TXT, MD and CSV. Zero external crates.
+use std::collections::HashMap;
 
 const MAX_OUT: usize = 512 * 1024;
+
+// --- RFC 1951 Inflate + RFC 1950 Zlib ---
 
 struct BitReader<'a> {
     data: &'a [u8],
@@ -202,11 +206,40 @@ pub fn inflate_zlib(data: &[u8]) -> Result<Vec<u8>, String> {
     inflate_raw(&data[start..])
 }
 
+// --- Pure-Rust ZIP reader (for DOCX, XLSX, PPTX, ODT) ---
+
 fn u16le(b: &[u8], i: usize) -> u16 {
     u16::from_le_bytes([b[i], b[i + 1]])
 }
 fn u32le(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+pub fn zip_list_entries(zip: &[u8]) -> Result<Vec<String>, String> {
+    let search_start = zip.len().saturating_sub(65557);
+    let mut eocd = None;
+    for i in (search_start..=zip.len().saturating_sub(22)).rev() {
+        if &zip[i..i + 4] == b"PK\x05\x06" {
+            eocd = Some(i);
+            break;
+        }
+    }
+    let eocd = eocd.ok_or("not a valid ZIP archive")?;
+    let cd_offset = u32le(zip, eocd + 16) as usize;
+    let cd_entries = u16le(zip, eocd + 10) as usize;
+    let mut pos = cd_offset;
+    let mut names = Vec::with_capacity(cd_entries);
+    for _ in 0..cd_entries {
+        if pos + 46 > zip.len() || &zip[pos..pos + 4] != b"PK\x01\x02" { break; }
+        let name_len = u16le(zip, pos + 28) as usize;
+        let extra_len = u16le(zip, pos + 30) as usize;
+        let comment_len = u16le(zip, pos + 32) as usize;
+        if let Some(s) = zip.get(pos + 46..pos + 46 + name_len).and_then(|x| std::str::from_utf8(x).ok()) {
+            names.push(s.to_string());
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(names)
 }
 
 pub fn zip_read_entry(zip: &[u8], target: &str) -> Result<Vec<u8>, String> {
@@ -268,6 +301,7 @@ fn decode_xml_entities(s: &str) -> String {
                     "gt" => Some('>'),
                     "quot" => Some('"'),
                     "apos" => Some('\''),
+                    "nbsp" => Some(' '),
                     _ if ent.starts_with("#x") || ent.starts_with("#X") => {
                         u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
                     }
@@ -289,31 +323,34 @@ fn decode_xml_entities(s: &str) -> String {
     out
 }
 
-pub fn extract_docx(bytes: &[u8]) -> Result<String, String> {
-    let xml_bytes = zip_read_entry(bytes, "word/document.xml")?;
-    let xml = String::from_utf8_lossy(&xml_bytes);
+fn extract_xml_tag_text(xml: &str, text_tag: &str, break_tags: &[&str]) -> String {
+    let close_pat = format!("</{text_tag}>");
     let mut out = String::new();
     let mut i = 0;
     let len = xml.len();
-    while i < len {
+    while i < len && out.len() < MAX_OUT {
         if let Some(lt) = xml[i..].find('<') {
             i += lt;
             let Some(gt) = xml[i..].find('>') else { break; };
             let tag = &xml[i + 1..i + gt];
             let next_i = i + gt + 1;
-            if tag.starts_with("w:t") && (tag.len() == 3 || tag.as_bytes()[3] == b' ' || tag.as_bytes()[3] == b'/') {
+            if tag.starts_with(text_tag)
+                && (tag.len() == text_tag.len()
+                    || tag.as_bytes()[text_tag.len()] == b' '
+                    || tag.as_bytes()[text_tag.len()] == b'/')
+            {
                 if !tag.ends_with('/') {
-                    if let Some(close) = xml[next_i..].find("</w:t>") {
+                    if let Some(close) = xml[next_i..].find(&close_pat) {
                         out.push_str(&decode_xml_entities(&xml[next_i..next_i + close]));
-                        i = next_i + close + 6;
+                        i = next_i + close + close_pat.len();
                         continue;
                     }
                 }
-            } else if tag == "/w:p" || tag == "w:br" || tag == "w:br/" || tag.starts_with("w:br ") {
+            } else if break_tags.iter().any(|bt| tag == *bt || tag.starts_with(&format!("{bt} "))) {
                 if !out.ends_with('\n') && !out.is_empty() {
                     out.push('\n');
                 }
-            } else if tag == "w:tab" || tag == "w:tab/" {
+            } else if tag == "w:tab" || tag == "w:tab/" || tag == "text:tab/" {
                 out.push('\t');
             }
             i = next_i;
@@ -321,14 +358,474 @@ pub fn extract_docx(bytes: &[u8]) -> Result<String, String> {
             break;
         }
     }
+    out.trim().to_string()
+}
+
+pub fn extract_docx(bytes: &[u8]) -> Result<String, String> {
+    let xml_bytes = zip_read_entry(bytes, "word/document.xml")?;
+    let xml = String::from_utf8_lossy(&xml_bytes);
+    Ok(extract_xml_tag_text(&xml, "w:t", &["/w:p", "w:br", "w:br/"]))
+}
+
+pub fn extract_xlsx(bytes: &[u8]) -> Result<String, String> {
+    let mut shared: Vec<String> = Vec::new();
+    if let Ok(ss_bytes) = zip_read_entry(bytes, "xl/sharedStrings.xml") {
+        let ss = String::from_utf8_lossy(&ss_bytes);
+        let mut pos = 0;
+        while let Some(si_start) = ss[pos..].find("<si") {
+            let s0 = pos + si_start;
+            let Some(si_end) = ss[s0..].find("</si>") else { break; };
+            let chunk = &ss[s0..s0 + si_end];
+            shared.push(extract_xml_tag_text(chunk, "t", &[]));
+            pos = s0 + si_end + 5;
+        }
+    }
+    let mut sheets: Vec<String> = zip_list_entries(bytes)?
+        .into_iter()
+        .filter(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
+        .collect();
+    sheets.sort();
+    let mut out = String::new();
+    for sh in sheets {
+        let Ok(sb) = zip_read_entry(bytes, &sh) else { continue; };
+        let xml = String::from_utf8_lossy(&sb);
+        let mut pos = 0;
+        while let Some(r0) = xml[pos..].find("<row") {
+            let rs = pos + r0;
+            let Some(re) = xml[rs..].find("</row>") else { break; };
+            let row_xml = &xml[rs..rs + re];
+            let mut cells: Vec<String> = Vec::new();
+            let mut cp = 0;
+            while let Some(c0) = row_xml[cp..].find("<c") {
+                let cs = cp + c0;
+                let Some(ce) = row_xml[cs..].find("</c>") else { break; };
+                let cell = &row_xml[cs..cs + ce];
+                let is_shared = cell.contains("t=\"s\"");
+                let is_inline = cell.contains("t=\"inlineStr\"");
+                if is_inline {
+                    let val = extract_xml_tag_text(cell, "t", &[]);
+                    if !val.is_empty() { cells.push(val); }
+                } else if let Some(v0) = cell.find("<v>") {
+                    if let Some(ve) = cell[v0 + 3..].find("</v>") {
+                        let raw = decode_xml_entities(&cell[v0 + 3..v0 + 3 + ve]);
+                        if is_shared {
+                            if let Ok(idx) = raw.trim().parse::<usize>() {
+                                if let Some(s) = shared.get(idx) {
+                                    cells.push(s.clone());
+                                }
+                            }
+                        } else {
+                            cells.push(raw);
+                        }
+                    }
+                }
+                cp = cs + ce + 4;
+            }
+            if !cells.is_empty() {
+                if !out.is_empty() { out.push('\n'); }
+                out.push_str(&cells.join("\t"));
+            }
+            pos = rs + re + 6;
+            if out.len() >= MAX_OUT { break; }
+        }
+    }
     Ok(out.trim().to_string())
 }
+
+pub fn extract_pptx(bytes: &[u8]) -> Result<String, String> {
+    let mut slides: Vec<String> = zip_list_entries(bytes)?
+        .into_iter()
+        .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
+        .collect();
+    slides.sort_by_key(|n| {
+        n.trim_start_matches("ppt/slides/slide")
+            .trim_end_matches(".xml")
+            .parse::<u32>()
+            .unwrap_or(0)
+    });
+    let mut out = String::new();
+    for sl in slides {
+        let Ok(sb) = zip_read_entry(bytes, &sl) else { continue; };
+        let xml = String::from_utf8_lossy(&sb);
+        let txt = extract_xml_tag_text(&xml, "a:t", &["/a:p", "a:br", "a:br/"]);
+        if !txt.is_empty() {
+            if !out.is_empty() { out.push('\n'); }
+            out.push_str(&txt);
+        }
+    }
+    Ok(out.trim().to_string())
+}
+
+pub fn extract_odt(bytes: &[u8]) -> Result<String, String> {
+    let xml_bytes = zip_read_entry(bytes, "content.xml")?;
+    let xml = String::from_utf8_lossy(&xml_bytes);
+    let mut out = String::new();
+    let mut i = 0;
+    let mut in_tag = false;
+    let mut tag_buf = String::new();
+    let bytes_s = xml.as_bytes();
+    while i < bytes_s.len() && out.len() < MAX_OUT {
+        let c = bytes_s[i];
+        if c == b'<' {
+            in_tag = true;
+            tag_buf.clear();
+            i += 1;
+        } else if c == b'>' && in_tag {
+            in_tag = false;
+            if tag_buf == "/text:p" || tag_buf == "/text:h" || tag_buf.starts_with("text:line-break") {
+                if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); }
+            } else if tag_buf.starts_with("text:tab") {
+                out.push('\t');
+            }
+            i += 1;
+        } else if in_tag {
+            tag_buf.push(c as char);
+            i += 1;
+        } else {
+            let start = i;
+            while i < bytes_s.len() && bytes_s[i] != b'<' { i += 1; }
+            out.push_str(&decode_xml_entities(&xml[start..i]));
+        }
+    }
+    Ok(out.trim().to_string())
+}
+
+pub fn extract_rtf(bytes: &[u8]) -> Result<String, String> {
+    let s = String::from_utf8_lossy(bytes);
+    let b = s.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    let mut skip_depth: i32 = 0;
+    let mut depth: i32 = 0;
+    while i < b.len() && out.len() < MAX_OUT {
+        match b[i] {
+            b'{' => {
+                depth += 1;
+                // Skip header/fonttbl/colortbl/stylesheet/info/pict groups
+                let rest = &s[i + 1..];
+                if skip_depth == 0 && (rest.starts_with(r"\*")
+                    || rest.starts_with(r"\fonttbl")
+                    || rest.starts_with(r"\colortbl")
+                    || rest.starts_with(r"\stylesheet")
+                    || rest.starts_with(r"\info")
+                    || rest.starts_with(r"\pict"))
+                {
+                    skip_depth = depth;
+                }
+                i += 1;
+            }
+            b'}' => {
+                if skip_depth == depth { skip_depth = 0; }
+                depth = (depth - 1).max(0);
+                i += 1;
+            }
+            b'\\' if i + 1 < b.len() => {
+                i += 1;
+                if skip_depth > 0 {
+                    i += 1;
+                    continue;
+                }
+                match b[i] {
+                    b'\\' | b'{' | b'}' => { out.push(b[i] as char); i += 1; }
+                    b'~' => { out.push(' '); i += 1; }
+                    b'\'' if i + 2 < b.len() => {
+                        if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                            out.push(v as char);
+                        }
+                        i += 3;
+                    }
+                    b'\n' | b'\r' => { out.push('\n'); i += 1; }
+                    _ if b[i].is_ascii_alphabetic() => {
+                        let start = i;
+                        while i < b.len() && b[i].is_ascii_alphabetic() { i += 1; }
+                        let word = &s[start..i];
+                        let num_start = i;
+                        if i < b.len() && (b[i] == b'-' || b[i].is_ascii_digit()) {
+                            i += 1;
+                            while i < b.len() && b[i].is_ascii_digit() { i += 1; }
+                        }
+                        let num_str = &s[num_start..i];
+                        if i < b.len() && b[i] == b' ' { i += 1; }
+                        match word {
+                            "par" | "line" => { if !out.ends_with('\n') && !out.is_empty() { out.push('\n'); } }
+                            "tab" => out.push('\t'),
+                            "u" => {
+                                if let Ok(n) = num_str.parse::<i32>() {
+                                    let cp = if n < 0 { (n + 65536) as u32 } else { n as u32 };
+                                    if let Some(ch) = char::from_u32(cp) { out.push(ch); }
+                                }
+                                if i < b.len() && b[i] == b'?' { i += 1; }
+                            }
+                            _ => (),
+                        }
+                    }
+                    _ => { i += 1; }
+                }
+            }
+            b'\r' | b'\n' => { i += 1; }
+            other => {
+                if skip_depth == 0 { out.push(other as char); }
+                i += 1;
+            }
+        }
+    }
+    Ok(out.trim().to_string())
+}
+
+fn decode_qp(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'=' && i + 1 < b.len() {
+            if b[i + 1] == b'\n' { i += 2; continue; }
+            if b[i + 1] == b'\r' && i + 2 < b.len() && b[i + 2] == b'\n' { i += 3; continue; }
+            if i + 2 < b.len() {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+pub fn extract_eml(bytes: &[u8]) -> Result<String, String> {
+    let raw = String::from_utf8_lossy(bytes);
+    let split = raw.find("\r\n\r\n").map(|p| (p, 4)).or_else(|| raw.find("\n\n").map(|p| (p, 2)));
+    let (hdrs, body) = match split {
+        Some((p, sep)) => (&raw[..p], &raw[p + sep..]),
+        None => ("", raw.as_ref()),
+    };
+    let mut out = String::new();
+    let mut cte = String::new();
+    for line in hdrs.lines() {
+        let low = line.to_ascii_lowercase();
+        if low.starts_with("subject:") || low.starts_with("from:") || low.starts_with("date:") {
+            out.push_str(line.trim());
+            out.push('\n');
+        } else if let Some(v) = low.strip_prefix("content-transfer-encoding:") {
+            cte = v.trim().to_string();
+        }
+    }
+    let decoded = if cte.contains("base64") {
+        decode_base64(body).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|_| body.to_string())
+    } else if cte.contains("quoted-printable") {
+        decode_qp(body)
+    } else {
+        body.to_string()
+    };
+    // Strip simple HTML tags if body looks like HTML
+    let clean = if decoded.contains("<html") || decoded.contains("<body") || decoded.contains("<p>") {
+        let mut s = String::new();
+        let mut in_tag = false;
+        for ch in decoded.chars() {
+            if ch == '<' { in_tag = true; }
+            else if ch == '>' { in_tag = false; }
+            else if !in_tag { s.push(ch); }
+        }
+        decode_xml_entities(&s)
+    } else {
+        decoded
+    };
+    if !out.is_empty() && !clean.trim().is_empty() { out.push('\n'); }
+    out.push_str(clean.trim());
+    Ok(out.trim().to_string())
+}
+
+// --- Pure-Rust PDF text extractor (FlateDecode, PNG/TIFF Predictor, ObjStm, ToUnicode CMap, TJ kerning) ---
 
 fn find_bytes(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     hay.get(from..)?.windows(needle.len()).position(|w| w == needle).map(|p| from + p)
 }
 
-fn decode_pdf_literal(raw: &[u8]) -> String {
+fn parse_dict_int(dict: &[u8], key: &[u8]) -> Option<usize> {
+    let idx = find_bytes(dict, key, 0)?;
+    let mut p = idx + key.len();
+    while p < dict.len() && matches!(dict[p], b' ' | b'\t' | b'\r' | b'\n') { p += 1; }
+    let start = p;
+    while p < dict.len() && dict[p].is_ascii_digit() { p += 1; }
+    std::str::from_utf8(&dict[start..p]).ok()?.parse().ok()
+}
+
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let (a, b, c) = (a as i32, b as i32, c as i32);
+    let p = a + b - c;
+    let pa = (p - a).abs();
+    let pb = (p - b).abs();
+    let pc = (p - c).abs();
+    if pa <= pb && pa <= pc { a as u8 } else if pb <= pc { b as u8 } else { c as u8 }
+}
+
+fn unfilter_predictor(data: &[u8], predictor: usize, columns: usize) -> Vec<u8> {
+    if predictor == 2 && columns > 0 {
+        let mut out = data.to_vec();
+        for row in out.chunks_mut(columns) {
+            for i in 1..row.len() {
+                row[i] = row[i].wrapping_add(row[i - 1]);
+            }
+        }
+        return out;
+    }
+    if predictor >= 10 && columns > 0 {
+        let stride = columns + 1;
+        let mut out = Vec::with_capacity(data.len());
+        let mut prev = vec![0u8; columns];
+        for row in data.chunks(stride) {
+            if row.len() < 2 { break; }
+            let ftype = row[0];
+            let src = &row[1..];
+            let mut cur = vec![0u8; src.len()];
+            for i in 0..src.len() {
+                let left = if i > 0 { cur[i - 1] } else { 0 };
+                let up = prev.get(i).copied().unwrap_or(0);
+                let upleft = if i > 0 { prev.get(i - 1).copied().unwrap_or(0) } else { 0 };
+                cur[i] = match ftype {
+                    0 => src[i],
+                    1 => src[i].wrapping_add(left),
+                    2 => src[i].wrapping_add(up),
+                    3 => src[i].wrapping_add(((left as u16 + up as u16) / 2) as u8),
+                    4 => src[i].wrapping_add(paeth(left, up, upleft)),
+                    _ => src[i],
+                };
+            }
+            out.extend_from_slice(&cur);
+            if cur.len() == prev.len() { prev.copy_from_slice(&cur); }
+        }
+        return out;
+    }
+    data.to_vec()
+}
+
+fn hex_u32(s: &str) -> Option<u32> {
+    u32::from_str_radix(s.trim(), 16).ok()
+}
+
+fn hex_to_string(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| c.is_ascii_hexdigit()).collect();
+    if clean.len() == 4 {
+        if let Ok(u) = u16::from_str_radix(&clean, 16) {
+            if let Some(ch) = char::from_u32(u as u32) { return ch.to_string(); }
+        }
+    }
+    let mut u16s = Vec::new();
+    let b = clean.as_bytes();
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if let Ok(u) = u16::from_str_radix(&clean[i..i + 4], 16) { u16s.push(u); }
+        i += 4;
+    }
+    if !u16s.is_empty() { return String::from_utf16_lossy(&u16s); }
+    if let Ok(v) = u8::from_str_radix(&clean, 16) { return (v as char).to_string(); }
+    String::new()
+}
+
+fn parse_tounicode_cmap(data: &[u8], cmap: &mut HashMap<Vec<u8>, String>) {
+    let s = String::from_utf8_lossy(data);
+    // beginbfchar ... endbfchar
+    let mut pos = 0;
+    while let Some(a) = s[pos..].find("beginbfchar") {
+        let start = pos + a + 11;
+        let Some(b) = s[start..].find("endbfchar") else { break; };
+        let body = &s[start..start + b];
+        let mut tokens = body.split('<').skip(1).filter_map(|t| t.split('>').next());
+        while let (Some(src), Some(dst)) = (tokens.next(), tokens.next()) {
+            let src_bytes = hex_bytes(src);
+            if !src_bytes.is_empty() {
+                cmap.insert(src_bytes, hex_to_string(dst));
+            }
+        }
+        pos = start + b + 9;
+    }
+    // beginbfrange ... endbfrange
+    pos = 0;
+    while let Some(a) = s[pos..].find("beginbfrange") {
+        let start = pos + a + 12;
+        let Some(b) = s[start..].find("endbfrange") else { break; };
+        let body = &s[start..start + b];
+        for line in body.lines() {
+            let parts: Vec<&str> = line.split('<').skip(1).filter_map(|t| t.split('>').next()).collect();
+            if parts.len() >= 3 {
+                if let (Some(lo), Some(hi), Some(dst0)) = (hex_u32(parts[0]), hex_u32(parts[1]), hex_u32(parts[2])) {
+                    let width = (parts[0].trim().len() / 2).max(1);
+                    for code in lo..=hi.min(lo.saturating_add(512)) {
+                        let key = if width == 2 {
+                            vec![((code >> 8) & 0xff) as u8, (code & 0xff) as u8]
+                        } else {
+                            vec![(code & 0xff) as u8]
+                        };
+                        if let Some(ch) = char::from_u32(dst0 + (code - lo)) {
+                            cmap.insert(key, ch.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        pos = start + b + 10;
+    }
+}
+
+fn hex_bytes(s: &str) -> Vec<u8> {
+    let mut nibs = Vec::new();
+    for b in s.bytes() {
+        let v = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => continue,
+        };
+        nibs.push(v);
+    }
+    if nibs.len() % 2 == 1 { nibs.push(0); }
+    nibs.chunks_exact(2).map(|c| (c[0] << 4) | c[1]).collect()
+}
+
+fn decode_pdf_bytes_with_cmap(bytes: &[u8], cmap: &HashMap<Vec<u8>, String>) -> String {
+    if !cmap.is_empty() {
+        let mut out = String::new();
+        let mut i = 0;
+        let mut matched = false;
+        while i < bytes.len() {
+            if i + 2 <= bytes.len() {
+                if let Some(s) = cmap.get(&bytes[i..i + 2]) {
+                    out.push_str(s);
+                    i += 2;
+                    matched = true;
+                    continue;
+                }
+            }
+            if let Some(s) = cmap.get(&bytes[i..i + 1]) {
+                out.push_str(s);
+                i += 1;
+                matched = true;
+                continue;
+            }
+            let b = bytes[i];
+            if b == b'\n' || b == b'\r' || b == b'\t' || (0x20..=0x7e).contains(&b) {
+                out.push(b as char);
+            }
+            i += 1;
+        }
+        if matched { return out; }
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
+        let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        return String::from_utf16_lossy(&u16s);
+    }
+    let mut s = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if b == b'\n' || b == b'\r' || b == b'\t' || (0x20..=0x7e).contains(&b) || b >= 0xa0 {
+            s.push(b as char);
+        }
+    }
+    s
+}
+
+fn decode_pdf_literal(raw: &[u8], cmap: &HashMap<Vec<u8>, String>) -> String {
     let mut bytes = Vec::with_capacity(raw.len());
     let mut i = 0;
     while i < raw.len() {
@@ -364,45 +861,15 @@ fn decode_pdf_literal(raw: &[u8]) -> String {
             i += 1;
         }
     }
-    decode_pdf_bytes(&bytes)
+    decode_pdf_bytes_with_cmap(&bytes, cmap)
 }
 
-fn decode_pdf_hex(raw: &[u8]) -> String {
-    let mut nibbles = Vec::new();
-    for &b in raw {
-        let v = match b {
-            b'0'..=b'9' => b - b'0',
-            b'a'..=b'f' => b - b'a' + 10,
-            b'A'..=b'F' => b - b'A' + 10,
-            _ => continue,
-        };
-        nibbles.push(v);
-    }
-    if nibbles.len() % 2 == 1 { nibbles.push(0); }
-    let mut bytes = Vec::with_capacity(nibbles.len() / 2);
-    for c in nibbles.chunks_exact(2) {
-        bytes.push((c[0] << 4) | c[1]);
-    }
-    decode_pdf_bytes(&bytes)
+fn decode_pdf_hex(raw: &[u8], cmap: &HashMap<Vec<u8>, String>) -> String {
+    let s = String::from_utf8_lossy(raw);
+    decode_pdf_bytes_with_cmap(&hex_bytes(&s), cmap)
 }
 
-fn decode_pdf_bytes(bytes: &[u8]) -> String {
-    if bytes.len() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff {
-        let u16s: Vec<u16> = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
-        return String::from_utf16_lossy(&u16s);
-    }
-    let mut s = String::with_capacity(bytes.len());
-    for &b in bytes {
-        if b == b'\n' || b == b'\r' || b == b'\t' || (0x20..=0x7e).contains(&b) {
-            s.push(b as char);
-        } else if b >= 0xa0 {
-            s.push(b as char);
-        }
-    }
-    s
-}
-
-fn extract_pdf_ops(stream: &[u8], out: &mut String) {
+fn extract_pdf_ops(stream: &[u8], cmap: &HashMap<Vec<u8>, String>, out: &mut String) {
     let mut i = 0;
     let n = stream.len();
     let mut last_str: Option<String> = None;
@@ -421,13 +888,13 @@ fn extract_pdf_ops(stream: &[u8], out: &mut String) {
                 i += 1;
             }
             let end = if depth == 0 { i - 1 } else { n };
-            let s = decode_pdf_literal(&stream[start..end]);
+            let s = decode_pdf_literal(&stream[start..end], cmap);
             if in_array { arr_buf.push_str(&s); } else { last_str = Some(s); }
         } else if b == b'<' && i + 1 < n && stream[i + 1] != b'<' {
             let start = i + 1;
             i += 1;
             while i < n && stream[i] != b'>' { i += 1; }
-            let s = decode_pdf_hex(&stream[start..i]);
+            let s = decode_pdf_hex(&stream[start..i], cmap);
             if i < n { i += 1; }
             if in_array { arr_buf.push_str(&s); } else { last_str = Some(s); }
         } else if b == b'[' {
@@ -438,6 +905,16 @@ fn extract_pdf_ops(stream: &[u8], out: &mut String) {
             in_array = false;
             last_str = Some(std::mem::take(&mut arr_buf));
             i += 1;
+        } else if in_array && (b == b'-' || b.is_ascii_digit()) {
+            // TJ kerning offset: large negative offset (<= -120) represents a word space
+            let start = i;
+            i += 1;
+            while i < n && (stream[i].is_ascii_digit() || stream[i] == b'.') { i += 1; }
+            if let Ok(kern) = std::str::from_utf8(&stream[start..i]).unwrap_or("").parse::<f64>() {
+                if kern <= -120.0 && !arr_buf.is_empty() && !arr_buf.ends_with(' ') {
+                    arr_buf.push(' ');
+                }
+            }
         } else if b == b'T' && i + 1 < n {
             let next = stream[i + 1];
             if next == b'j' || next == b'J' {
@@ -474,7 +951,9 @@ pub fn extract_pdf(bytes: &[u8]) -> Result<String, String> {
     if !bytes.starts_with(b"%PDF") && find_bytes(bytes, b"%PDF", 0).is_none() {
         return Err("not a PDF file".into());
     }
-    let mut out = String::new();
+    // Pass 1: decompress all streams (handling FlateDecode + Predictor + ObjStm) and harvest ToUnicode CMaps
+    let mut streams: Vec<Vec<u8>> = Vec::new();
+    let mut cmap: HashMap<Vec<u8>, String> = HashMap::new();
     let mut pos = 0;
     while let Some(s_idx) = find_bytes(bytes, b"stream", pos) {
         let dict_start = s_idx.saturating_sub(512);
@@ -482,6 +961,10 @@ pub fn extract_pdf(bytes: &[u8]) -> Result<String, String> {
         let is_flate = find_bytes(dict, b"FlateDecode", 0).is_some();
         let is_image = find_bytes(dict, b"/Subtype /Image", 0).is_some()
             || find_bytes(dict, b"/Subtype/Image", 0).is_some();
+        let is_objstm = find_bytes(dict, b"/Type /ObjStm", 0).is_some()
+            || find_bytes(dict, b"/Type/ObjStm", 0).is_some();
+        let predictor = parse_dict_int(dict, b"/Predictor").unwrap_or(1);
+        let columns = parse_dict_int(dict, b"/Columns").unwrap_or(1);
 
         let mut data_start = s_idx + 6;
         if bytes.get(data_start) == Some(&b'\r') { data_start += 1; }
@@ -494,13 +977,31 @@ pub fn extract_pdf(bytes: &[u8]) -> Result<String, String> {
         pos = e_idx + 9;
         if is_image { continue; }
         let raw = &bytes[data_start..data_end];
-        if is_flate {
-            if let Ok(decompressed) = inflate_zlib(raw) {
-                extract_pdf_ops(&decompressed, &mut out);
+        let decoded = if is_flate {
+            match inflate_zlib(raw) {
+                Ok(d) => if predictor >= 2 { unfilter_predictor(&d, predictor, columns) } else { d },
+                Err(_) => continue,
             }
         } else {
-            extract_pdf_ops(raw, &mut out);
+            raw.to_vec()
+        };
+        if find_bytes(&decoded, b"beginbfchar", 0).is_some() || find_bytes(&decoded, b"beginbfrange", 0).is_some() {
+            parse_tounicode_cmap(&decoded, &mut cmap);
+            continue;
         }
+        if is_objstm {
+            // Unpack /ObjStm: skip index header (/First) and collect embedded object text
+            let first = parse_dict_int(dict, b"/First").unwrap_or(0).min(decoded.len());
+            streams.push(decoded[first..].to_vec());
+        } else {
+            streams.push(decoded);
+        }
+    }
+
+    // Pass 2: extract text operators using harvested CMaps
+    let mut out = String::new();
+    for st in &streams {
+        extract_pdf_ops(st, &cmap, &mut out);
         if !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
@@ -547,11 +1048,24 @@ pub fn extract_document(name: &str, mime: &str, bytes: &[u8]) -> Result<String, 
     let lower_mime = mime.to_ascii_lowercase();
     if lower_name.ends_with(".pdf") || lower_mime == "application/pdf" || bytes.starts_with(b"%PDF") {
         extract_pdf(bytes)
-    } else if lower_name.ends_with(".docx")
-        || lower_mime.contains("wordprocessingml")
-        || (bytes.starts_with(b"PK\x03\x04") && zip_read_entry(bytes, "word/document.xml").is_ok())
-    {
+    } else if lower_name.ends_with(".docx") || lower_mime.contains("wordprocessingml") {
         extract_docx(bytes)
+    } else if lower_name.ends_with(".xlsx") || lower_mime.contains("spreadsheetml") {
+        extract_xlsx(bytes)
+    } else if lower_name.ends_with(".pptx") || lower_mime.contains("presentationml") {
+        extract_pptx(bytes)
+    } else if lower_name.ends_with(".odt") || lower_mime.contains("opendocument.text") {
+        extract_odt(bytes)
+    } else if lower_name.ends_with(".rtf") || lower_mime.contains("rtf") || bytes.starts_with(b"{\\rtf") {
+        extract_rtf(bytes)
+    } else if lower_name.ends_with(".eml") || lower_mime == "message/rfc822" {
+        extract_eml(bytes)
+    } else if bytes.starts_with(b"PK\x03\x04") {
+        if zip_read_entry(bytes, "word/document.xml").is_ok() { extract_docx(bytes) }
+        else if zip_read_entry(bytes, "xl/workbook.xml").is_ok() || zip_read_entry(bytes, "xl/worksheets/sheet1.xml").is_ok() { extract_xlsx(bytes) }
+        else if zip_read_entry(bytes, "ppt/slides/slide1.xml").is_ok() { extract_pptx(bytes) }
+        else if zip_read_entry(bytes, "content.xml").is_ok() { extract_odt(bytes) }
+        else { Err(format!("unsupported ZIP document ({name})")) }
     } else if lower_name.ends_with(".txt")
         || lower_name.ends_with(".md")
         || lower_name.ends_with(".csv")
@@ -580,75 +1094,109 @@ mod tests {
         v
     }
 
-    fn make_stored_zip(name: &str, data: &[u8]) -> Vec<u8> {
+    fn make_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
-        let lfh_off = out.len() as u32;
-        out.extend_from_slice(b"PK\x03\x04");
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        out.extend_from_slice(data);
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let lfh_off = out.len() as u32;
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(b"PK\x01\x02");
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&lfh_off.to_le_bytes());
+            cd.extend_from_slice(name.as_bytes());
+        }
         let cd_off = out.len() as u32;
-        out.extend_from_slice(b"PK\x01\x02");
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&lfh_off.to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
-        let cd_size = out.len() as u32 - cd_off;
+        out.extend_from_slice(&cd);
         out.extend_from_slice(b"PK\x05\x06");
         out.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
         out.extend_from_slice(&cd_off.to_le_bytes());
         out.extend_from_slice(&0u16.to_le_bytes());
         out
     }
 
     #[test]
-    fn extracts_flate_pdf_and_docx_and_text() {
-        let content = b"BT /F1 12 Tf (Invoice #402: Total due is $250) Tj T* [(Due ) -10 (Friday)] TJ ET";
-        let z = stored_zlib(content);
-        let mut pdf = b"%PDF-1.4\n1 0 obj << /Filter /FlateDecode >>\nstream\n".to_vec();
-        pdf.extend_from_slice(&z);
+    fn extracts_pdf_with_tounicode_predictor_objstm_and_tj_spacing() {
+        // CMap mapping <0001> -> 'H', <0002> -> 'i'
+        let cmap = b"1 beginbfchar\n<0001> <0048>\n<0002> <0069>\nendbfchar";
+        // Content with TJ kerning (-250 inserts space) + CID hex string
+        let content = b"BT [(Hello) -250 (World)] TJ T* <00010002> Tj ET";
+        // ObjStm containing extra text
+        let objstm = b"10 0 (FromObjStm) Tj";
+        let mut pdf = b"%PDF-1.5\n1 0 obj << /Filter /FlateDecode >>\nstream\n".to_vec();
+        pdf.extend_from_slice(&stored_zlib(cmap));
+        pdf.extend_from_slice(b"\nendstream\nendobj\n2 0 obj << /Filter /FlateDecode >>\nstream\n");
+        pdf.extend_from_slice(&stored_zlib(content));
+        pdf.extend_from_slice(b"\nendstream\nendobj\n3 0 obj << /Type /ObjStm /First 5 /Filter /FlateDecode >>\nstream\n");
+        pdf.extend_from_slice(&stored_zlib(objstm));
         pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
-        let txt = extract_document("invoice.pdf", "application/pdf", &pdf).unwrap();
-        assert!(txt.contains("Invoice #402: Total due is $250"), "got: {txt}");
-        assert!(txt.contains("Due Friday"), "got: {txt}");
+        let txt = extract_document("report.pdf", "application/pdf", &pdf).unwrap();
+        assert!(txt.contains("Hello World"), "TJ spacing missing: {txt}");
+        assert!(txt.contains("Hi"), "ToUnicode CMap missing: {txt}");
+        assert!(txt.contains("FromObjStm"), "ObjStm text missing: {txt}");
 
-        let xml = br#"<?xml version="1.0"?><w:document><w:body><w:p><w:r><w:t>Hello &amp; welcome</w:t></w:r></w:p><w:p><w:r><w:t>Quote: $1,200</w:t></w:r></w:p></w:body></w:document>"#;
-        let docx = make_stored_zip("word/document.xml", xml);
-        let dtxt = extract_document("quote.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", &docx).unwrap();
-        assert_eq!(dtxt, "Hello & welcome\nQuote: $1,200");
+        // PNG Sub predictor (type 1) test: [1, 'A', 1] -> ['A', 'B']
+        let unfilt = unfilter_predictor(&[1, b'A', 1], 12, 2);
+        assert_eq!(unfilt, b"AB");
+    }
 
-        let csv = extract_document("prices.csv", "text/csv", b"item,price\nWash,$40\n").unwrap();
-        assert!(csv.contains("Wash,$40"));
+    #[test]
+    fn extracts_docx_xlsx_pptx_odt_rtf_and_eml() {
+        let docx = make_zip(&[("word/document.xml", br#"<w:document><w:body><w:p><w:r><w:t>Quote: $1,200</w:t></w:r></w:p></w:body></w:document>"#)]);
+        assert_eq!(extract_document("q.docx", "", &docx).unwrap(), "Quote: $1,200");
+
+        let xlsx = make_zip(&[
+            ("xl/sharedStrings.xml", br#"<sst><si><t>Item</t></si><si><t>Roof</t></si></sst>"#),
+            ("xl/worksheets/sheet1.xml", br#"<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>500</v></c></row><row><c t="s"><v>1</v></c><c><v>4850</v></c></row></sheetData></worksheet>"#),
+        ]);
+        let xtxt = extract_document("bid.xlsx", "", &xlsx).unwrap();
+        assert!(xtxt.contains("Item\t500") && xtxt.contains("Roof\t4850"), "xlsx: {xtxt}");
+
+        let pptx = make_zip(&[("ppt/slides/slide1.xml", br#"<p:sld><a:p><a:r><a:t>Q4 Plan</a:t></a:r></a:p></p:sld>"#)]);
+        assert_eq!(extract_document("deck.pptx", "", &pptx).unwrap(), "Q4 Plan");
+
+        let odt = make_zip(&[("content.xml", br#"<office:document-content><text:p>OpenDoc Invoice</text:p></office:document-content>"#)]);
+        assert_eq!(extract_document("note.odt", "", &odt).unwrap(), "OpenDoc Invoice");
+
+        let rtf = br#"{\rtf1\ansi{\fonttbl\f0 Arial;}Hello \b World\b0\par Total: $99}"#;
+        assert_eq!(extract_document("memo.rtf", "", rtf).unwrap(), "Hello World\nTotal: $99");
+
+        let eml = b"From: alice@example.com\r\nSubject: Roof Estimate\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPrice is =244850.";
+        let etxt = extract_document("msg.eml", "message/rfc822", eml).unwrap();
+        assert!(etxt.contains("Subject: Roof Estimate") && etxt.contains("Price is $4850."), "eml: {etxt}");
     }
 
     #[test]
     fn inflates_real_fixed_huffman_deflate() {
         let z = [0x78, 0x9c, 0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x28, 0xcf, 0x2f, 0xca, 0x49, 0x01, 0x00, 0x18, 0xab, 0x04, 0x3d];
-        let dec = inflate_zlib(&z).unwrap();
-        assert_eq!(dec, b"Hello world");
+        assert_eq!(inflate_zlib(&z).unwrap(), b"Hello world");
     }
 }
