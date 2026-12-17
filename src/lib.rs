@@ -3,6 +3,7 @@ mod audit;
 mod background;
 mod intent;
 mod learning;
+mod engine;
 #[cfg(any(target_os = "android", test))]
 mod mms;
 mod outcome;
@@ -287,6 +288,9 @@ pub fn run(v: &V) -> Result<V, String> {
         && (!v["rows"].is_array() || rows.iter().any(|r| !r[0].is_string() || !r[1].is_string()))
     {
         return Err("Expected rows containing sender and text".into());
+    }
+    if let Some(r) = engine::ops(v) {
+        return r;
     }
     match s(&v["op"]) {
         "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize" | "carrier_followup"

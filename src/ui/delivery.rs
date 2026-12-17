@@ -251,6 +251,15 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
             db.finish(&r[1], v)?;
         }
         "step" => return db.step(&r[1], v, &r[2]),
+        "engine" | "engineTimers" | "engineProposal" | "engineCommand" => {
+            let mut rt = crate::engine::store::Rt { host: &mut *db.0, prefs: if v["engine"].is_object() { v["engine"].clone() } else { json!({}) }, now: v["now"].as_i64().unwrap_or(0), zone: v["zone"].as_i64().unwrap_or(0), seed: v["jitter"].as_u64().unwrap_or(1) };
+            return match s(&r[0]) {
+                "engine" => rt.on_message(r[1].as_i64().unwrap_or(-1)),
+                "engineTimers" => rt.on_timers(),
+                "engineProposal" => rt.on_proposal(&r[1], &r[2], s(&r[3])),
+                _ => rt.command(s(&r[1]), s(&r[2])).map(V::from),
+            };
+        }
         "policy" => {
             let digits = crate::digits(&key).unwrap_or_default();
             let listed = db.query(

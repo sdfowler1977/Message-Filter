@@ -53,7 +53,9 @@ pub(super) fn schema(v: &V) -> V {
     "CREATE INDEX IF NOT EXISTS by_thread ON messages(thread,stamp)",
     "CREATE TABLE IF NOT EXISTS members(thread INTEGER,number TEXT,PRIMARY KEY(thread,number)) WITHOUT ROWID",
     ]);
-    json!({"version":version.max(6),"statements":sql})
+    // v7: the automation engine. Additive tables only; nothing is dropped.
+    sql.extend(crate::engine::store::SCHEMA);
+    json!({"version":version.max(7),"statements":sql})
 }
 
 fn settings(p: &V) -> V {

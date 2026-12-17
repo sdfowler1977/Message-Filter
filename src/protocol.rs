@@ -31,12 +31,12 @@ impl Peer {
                     _ => "2025-11-25",
                 };
                 Ok(
-                    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},"serverInfo":{"name":"filter","version":env!("CARGO_PKG_VERSION")}}),
+                    json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":true}},"serverInfo":{"name":"filter","version":env!("CARGO_PKG_VERSION")}}),
                 )
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(
-                json!({"tools":[{"name":"draft_reply","description":"Prepare a reply prompt or validate reply options. No sending.","inputSchema":{"type":"object","required":["rows"],"properties":{"rows":{"type":"array"},"goal":{"type":"string"},"remote":{"type":"boolean"},"answer":{"type":"string"}}}},{"name":"filter","description":"Classify an SMS, check call rules, get help or preview rules on supplied messages. No phone access.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["classify","areas","call","help","batch","preview","validate","learn","suggest","proposal","prompt"]},"number":{"type":"string"},"message":{"type":"array"},"rows":{"type":"array"},"rules":{"type":"array"},"question":{"type":"string"},"rule":{"type":"array"},"attack":{"type":"boolean"}}}}]}),
+                json!({"tools":[{"name":"draft_reply","description":"Prepare a reply prompt or validate reply options. No sending.","inputSchema":{"type":"object","required":["rows"],"properties":{"rows":{"type":"array"},"goal":{"type":"string"},"remote":{"type":"boolean"},"answer":{"type":"string"}}}},{"name":"filter","description":"Classify an SMS, check call rules, get help or preview rules on supplied messages. No phone access.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["classify","areas","call","help","batch","preview","validate","learn","suggest","proposal","prompt"]},"number":{"type":"string"},"message":{"type":"array"},"rows":{"type":"array"},"rules":{"type":"array"},"question":{"type":"string"},"rule":{"type":"array"},"attack":{"type":"boolean"}}}},{"name":"automation","description":"Validate, simulate or inspect automation flows on supplied data: flows, templates, matchers, SMS segments, knowledge search and model proposals. Never sends.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["flow_validate","flow_builtin","flow_simulate","template_render","segments","match_test","kb_search","proposal_validate","providers","insight"]},"flow":{"type":"object"},"event":{"type":"object"},"state":{"type":"object"},"template":{"type":"string"},"scope":{"type":"object"},"text":{"type":"string"},"match":{"type":"object"},"query":{"type":"string"},"entries":{"type":"array"},"kind":{"type":"string"},"answer":{"type":"string"}}}}]}),
             ),
             "tools/call" if p["name"] == "draft_reply" => {
                 let mut req = p["arguments"].clone();
@@ -46,6 +46,12 @@ impl Peer {
                 req["op"] = json!("draft_reply");
                 let result = run(&req)?;
                 Ok(json!({"content":[{"type":"text","text":result.to_string()}]}))
+            }
+            "tools/call" if p["name"] == "automation" => {
+                let r = engine::ops(&p["arguments"]).unwrap_or_else(|| Err("Unknown automation op".into()));
+                let failed = r.is_err();
+                let text = r.map(|v| v.to_string()).unwrap_or_else(|e| e);
+                Ok(json!({"isError":failed,"content":[{"type":"text","text":text}]}))
             }
             "tools/call" if p["name"] == "filter" => {
                 let r = run(&p["arguments"]);
