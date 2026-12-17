@@ -575,7 +575,7 @@ fn tapping_a_bubble_selects_it_and_details_are_a_header_action() {
     let view = phone.main(sel.clone(), json!({}));
     assert_eq!(view[1][1], "1 selected");
     let icons: Vec<V> = items(&view[1][2]).iter().map(|i| i[2][0].clone()).collect();
-    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("speak"), json!("view")]);
+    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("speak"), json!("reportSpam"), json!("view")]);
     phone.screen(json!(["copyMessage", id]), sel.clone(), json!({}), json!({})).unwrap();
     assert!(phone.calls.borrow().iter().any(|c| c[0] == "copy" && c[1] == "Copy me"));
     let back = phone.screen(json!(["back"]), sel, json!({}), json!({})).unwrap();
@@ -741,4 +741,20 @@ fn group_threads_and_attachments_send_as_mms_to_every_member() {
         .to_string();
     assert!(review.contains("Send a group message to 2 people?") && review.contains(r#"["confirmed",["sendMms",["+17025550101","+17025550102"],"Hi all",0]]"#), "{review}");
     assert!(review.contains(r#"["button","Send""#) || review.contains("\"Send\""), "{review}");
+}
+
+#[test]
+fn report_spam_forwards_to_7726_blocks_and_moves_to_junk_in_one_tap() {
+    let phone = Phone::new();
+    let id = phone.text("+17025550177", "WINNER! Claim your free cruise", 10, "SMS", 0);
+    phone
+        .screen(json!(["reportSpam", id]), json!({"thread":"+17025550177","source":"SMS","selected":id}), json!({"send":true}), json!({}))
+        .unwrap();
+    let calls = phone.calls.borrow();
+    assert!(calls.contains(&json!(["send", "7726", "WINNER! Claim your free cruise"])));
+    assert!(calls.contains(&json!(["saveRule", ["Sender", "+17025550177", 4], -1])));
+    assert!(calls.contains(&json!(["save", {"report7726":"+17025550177"}])));
+    assert!(calls.iter().any(|c| c[0] == "blockSync"));
+    drop(calls);
+    assert_eq!(phone.sql("SELECT category FROM messages WHERE id=?", &json!([id]))[0][0], 4);
 }

@@ -188,6 +188,35 @@ class Core {
       }
     }catch(Exception e){}
   }
+  // Two-way sync of Sender block rules with Android's blocked numbers (open only to the default SMS app).
+  // A number both sides had at the last sync and one side has since dropped is unblocked on the other.
+  static synchronized JSONObject blockSync(Context c){
+    try{
+      if(!Delivery.primary(c)||!android.provider.BlockedNumberContract.canCurrentUserBlockNumbers(c))return null;
+      ContentResolver cr=c.getContentResolver();Uri list=android.provider.BlockedNumberContract.BlockedNumbers.CONTENT_URI;
+      String col=android.provider.BlockedNumberContract.BlockedNumbers.COLUMN_ORIGINAL_NUMBER;
+      Map<String,String> sys=new HashMap<>(),mine=new HashMap<>();
+      try(Cursor q=cr.query(list,new String[]{col},null,null,null)){
+        while(q!=null&&q.moveToNext()){String raw=q.getString(0);if(raw!=null)sys.put(DispatchJob.norm(raw),raw);}
+      }
+      JSONArray rows=query("SELECT value FROM rules WHERE kind='Sender' AND category=4 AND enabled=1");
+      for(int i=0;i<rows.length();i++){String raw=rows.getJSONArray(i).getString(0);mine.put(DispatchJob.norm(raw),raw);}
+      Set<String> last=p.getStringSet("blockSync",new HashSet<>()),now=new TreeSet<>(),all=new TreeSet<>(sys.keySet());
+      all.addAll(mine.keySet());
+      int added=0,blocked=0,removed=0;
+      for(String n:all){
+        if(!n.matches(PHONE))continue;
+        boolean s=sys.containsKey(n),m=mine.containsKey(n);
+        if(s&&m)now.add(n);
+        else if(s&&last.contains(n)){android.provider.BlockedNumberContract.unblock(c,sys.get(n));removed++;}
+        else if(s){saveRule(a("Sender",n,4),-1,true);now.add(n);added++;}
+        else if(last.contains(n)){db.execSQL("DELETE FROM rules WHERE kind='Sender' AND category=4 AND value=?",new Object[]{mine.get(n)});removed++;}
+        else{ContentValues v=new ContentValues();v.put(col,n);cr.insert(list,v);now.add(n);blocked++;}
+      }
+      p.edit().putStringSet("blockSync",now).apply();
+      return j("added",added,"blocked",blocked,"removed",removed);
+    }catch(Exception e){error(c,e);return null;}
+  }
   // Older rows learn their Android thread the first time history syncs after an update.
   static void backfill(){
     JSONArray senders=query("SELECT DISTINCT sender FROM messages WHERE thread=0 AND substr(sender,1,1)='+' LIMIT 400");
@@ -249,6 +278,13 @@ class Core {
       throws Exception {
     if (body == null || body.isEmpty()) return;
     if (sender == null) sender = "Unknown";
+    if (src.equals("SMS") && !p.getString("report7726", "").isEmpty()) {
+      Object answer = invoke("carrier_followup", "from", sender, "body", body, "pending", p.getString("report7726", ""));
+      if (answer instanceof String) {
+        p.edit().remove("report7726").apply();
+        try { Delivery.sendNow(c, "7726", (String) answer); } catch (Exception e) { error(c, e); }
+      }
+    }
     JSONObject d;
     boolean sms = src.equals("SMS");
     Boolean prior = sms ? Smart.replied(c, sender, stamp, -1) : null;

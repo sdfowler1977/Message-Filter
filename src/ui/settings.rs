@@ -256,7 +256,7 @@ impl Ui<'_> {
                 vec![
                     note("Android grants broad access. Only selected apps’ message notifications enter your Hub. Dismissal occurs after posting and may not prevent a sound."),
                     link(if flag(&self.p["listening"]) { "Manage listener access" } else { "Grant notification access" }, "listener"),
-                    self.toggle("dismiss", "Dismiss all default SMS alerts", false),
+                    self.toggle("dismiss", "Replace the default SMS app's alerts with Spam Denied's", false),
                     self.toggle("mute", "Dismiss suspected junk alerts", false),
                     self.toggle("hub", "Hub · include chat notifications", false),
                     link("Select chat apps", "apps"),

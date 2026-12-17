@@ -739,6 +739,7 @@ public class Panel extends Activity {
         Delivery.recoverHeld(app);
         int count=history(app,true);
         backfill();
+        blockSync(app);
         if(count>0)refresh(app);
       }catch(Exception e){error(app,e);}
       finally{syncing.set(false);}

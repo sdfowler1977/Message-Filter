@@ -431,7 +431,11 @@ impl Ui<'_> {
                     ("Send SMS", true, "Uses Android's SMS service with send permission."),
                     ("AI replies", true, "Per-conversation AI works with send permission."),
                     ("Call blocking", true, "Uses the call screening role, separate from SMS."),
-                    ("Replace the default app's notifications", true, "Opt-in through notification access when not default."),
+                    ("Replace the default app's notifications", true, "Opt-in through notification access when not default: Spam Denied alerts, the default app's alerts are dismissed."),
+                    ("Chat app messages in conversations", true, "Opt-in through notification access; joins the contact's SMS thread."),
+                    ("Report spam to your carrier (7726)", true, "One tap on a selected text forwards it to 7726 and blocks the sender."),
+                    ("Sync Android's blocked numbers", false, "Two-way with the system block list that the Phone app also uses."),
+                    ("Send picture and group MMS", false, "Android's MMS service accepts sends from the default app."),
                     ("Keep junk out of the system inbox", false, "Android gives every text to the default app."),
                     ("Mark texts read in the system inbox", false, "Only the default app may write the system inbox."),
                     ("Download carrier MMS", false, "Carrier MMS goes to the default app."),
@@ -442,7 +446,9 @@ impl Ui<'_> {
                 }
                 n.push(note("Not default: the default texting app still receives every SMS too, and Android does not let another app stop that."));
                 n.push(link(if primary { "Change default SMS app" } else { "Make Spam Denied the default (optional)" }, "smsRole"));
-                if !primary {
+                if primary {
+                    n.push(button("Sync blocked numbers with Android", json!(["blockSync"])));
+                } else {
                     n.push(link("Replace the default app's notifications", "chats"));
                 }
                 self.show("With and without default", n);

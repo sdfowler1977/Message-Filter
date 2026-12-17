@@ -176,7 +176,7 @@ impl Ui<'_> {
             "set" => self.set(s(&a[1]), a[2].clone()),
             "assistantSetup" | "assistantPlan" | "assistantRun" | "assistantApply" | "assistantUndo" => self.setup_assistant(a)?,
             "main" | "back" | "nav" | "page" | "search" | "searchSubmit" | "thread" | "group"
-            | "filter" | "filters" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "sendMms" | "attach" | "dropAttachment" | "replyNow"
+            | "filter" | "filters" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "reportSpam" | "blockSync" | "sendMms" | "attach" | "dropAttachment" | "replyNow"
             | "archive" | "mark" | "release" | "open" | "compose" | "findContact" | "openTo" | "reviewSms" | "send"
             | "suggest" => self.inbox(a)?,
             "areas" | "area" | "historyAreas" | "areaSave" | "areaPreview" | "enable" | "edit"

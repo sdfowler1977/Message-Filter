@@ -173,6 +173,13 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
             Ok(json!(true))
         }
         "normalize" => Ok(json!(addr(s(&v["number"])))),
+        // After a 7726 report the carrier may ask who sent the spam; answer once with that number.
+        "carrier_followup" => {
+            let from: String = s(&v["from"]).chars().filter(char::is_ascii_digit).collect();
+            let pending = s(&v["pending"]);
+            let asks = Regex::new(r"(?i)\b(number|phone|sender|originat\w*|from)\b").unwrap().is_match(s(&v["body"]));
+            Ok(if from == "7726" && !pending.is_empty() && asks { json!(pending) } else { V::Null })
+        }
         "phone_policy" => Ok(route(v)),
         "delivery" => {
             let junk = v["category"] == 4;
@@ -349,6 +356,14 @@ mod tests {
         assert_eq!(addr("Support"), "Support");
         assert_eq!(addr("+44 20 7946 0000"), "+442079460000");
         assert!(handle(&json!({"op":"compose_check","number":"Brand"})).is_err());
+    }
+    #[test]
+    fn carrier_followup_answers_7726_once_with_the_reported_number() {
+        let ask = |from: &str, body: &str, pending: &str| handle(&json!({"op":"carrier_followup","from":from,"body":body,"pending":pending})).unwrap();
+        assert_eq!(ask("7726", "Thanks. Please reply with the spammer's phone number.", "+17025550177"), "+17025550177");
+        assert!(ask("7726", "Thank you for your report.", "+17025550177").is_null());
+        assert!(ask("7726", "Reply with the number", "").is_null());
+        assert!(ask("+17025550101", "What is your number?", "+17025550177").is_null());
     }
     #[test]
     fn no_delivery_before_decision() {

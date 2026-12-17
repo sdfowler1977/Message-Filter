@@ -289,7 +289,7 @@ pub fn run(v: &V) -> Result<V, String> {
         return Err("Expected rows containing sender and text".into());
     }
     match s(&v["op"]) {
-        "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize"
+        "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize" | "carrier_followup"
         | "inbound" | "reputation_request" | "phone_policy" | "feed" | "delivery" => {
             return phone::handle(v)
         }

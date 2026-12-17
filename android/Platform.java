@@ -257,6 +257,7 @@ final class Platform {
       case "speak":speak(c,r.getString(1));break;
       case "listen":c.listen();break;
       case "attach":c.attach();break;
+      case "blockSync":{JSONObject done=blockSync(c);return done==null?JSONObject.NULL:done;}
       case "dropAttachment":p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();break;
       case "sendMms":Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3));break;
       case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)));

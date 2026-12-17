@@ -344,6 +344,7 @@ impl Ui<'_> {
                     ["back", "Clear selection", ["select", ""]],
                     ["copy", "Copy", ["copyMessage", selected]],
                     ["speak", "Read aloud", ["speak", selected]],
+                    ["report", "Report spam", ["reportSpam", selected]],
                     ["info", "Details", ["view", selected]]
                 ]
             ])
@@ -754,6 +755,38 @@ impl Ui<'_> {
             }
             "listen" => {
                 self.call(json!(["listen"]))?;
+            }
+            "reportSpam" => {
+                // US carriers take spam forwarded to 7726 ("SPAM"); they may text back asking for the sender.
+                let m = self.call(json!(["row", a[1]]))?;
+                let (sender, body) = (s(&m[0]).to_owned(), s(&m[1]).to_owned());
+                if !matches!(s(&m[4]), "SMS" | "MMS") || !sender.bytes().any(|b| b.is_ascii_digit()) {
+                    self.toast("Only texts from a phone number can be reported to your carrier");
+                    return Ok(());
+                }
+                if !flag(&self.p["send"]) {
+                    self.call(json!(["permission", "SEND_SMS", 22]))?;
+                    return Ok(());
+                }
+                self.call(json!(["send", "7726", body]))?;
+                self.call(json!(["exec", "UPDATE messages SET category=4 WHERE id=?", [a[1]]]))?;
+                self.call(json!(["saveRule", ["Sender", sender, 4], -1]))?;
+                self.store(json!({"report7726": sender}))?;
+                self.call(json!(["blockSync"]))?;
+                self.toast("Reported to your carrier at 7726 and blocked. If the carrier asks for the sender's number, Spam Denied texts it back.");
+                self.nav["selected"] = json!("");
+                self.refresh();
+            }
+            "blockSync" => {
+                let r = self.call(json!(["blockSync"]))?;
+                if r.is_object() {
+                    self.toast(&format!(
+                        "Block list synced · {} from Android, {} to Android, {} unblocked",
+                        num(&r["added"]), num(&r["blocked"]), num(&r["removed"])
+                    ));
+                } else {
+                    self.toast("Android's blocked-number list is only open to the default SMS app");
+                }
             }
             "attach" => {
                 self.call(json!(["attach"]))?;
