@@ -60,6 +60,27 @@ impl Ui<'_> {
     }
     /// Checks one model action and returns it in canonical form, or why it was refused.
     fn check_action(&mut self, a: &V) -> std::result::Result<V, String> {
+        // C13: the assistant may write a whole automation; it is validated like any other.
+        if a["flow"].is_object() {
+            let mut f = a["flow"].clone();
+            if s(&f["name"]).trim().is_empty() {
+                return Err("The automation needs a name".into());
+            }
+            let errs = crate::engine::flow::validate(&f);
+            if !errs.is_empty() {
+                return Err(format!("The automation is not valid: {}", errs.join("; ")));
+            }
+            if !f["enabled"].is_boolean() {
+                f["enabled"] = json!(false);
+            }
+            if !f["dry"].is_boolean() {
+                f["dry"] = json!(f["enabled"] != true);
+            }
+            return Ok(json!({"flow":f}));
+        }
+        if a["flowUndo"].is_string() {
+            return Ok(a.clone());
+        }
         if let Some(code) = a["area"].as_str() {
             let code = code.trim().trim_start_matches('+').trim_start_matches('1');
             if code.len() != 3 || !code.chars().all(|c| c.is_ascii_digit()) {
@@ -95,6 +116,27 @@ impl Ui<'_> {
         }
     }
     fn describe(&mut self, a: &V) -> Result<String> {
+        if a["flow"].is_object() {
+            let f = &a["flow"];
+            let existing = self.query("SELECT body FROM flows WHERE lower(name)=lower(?)", json!([s(&f["name"])]))?;
+            let steps = |v: &V| items(&v["nodes"]).iter().map(|n| format!("{} {}", s(&n["type"]), s(&n["id"]))).collect::<Vec<_>>();
+            let now = steps(f);
+            let state = format!("{}{}", if f["enabled"] == true { "on" } else { "off" }, if f["dry"] == true { ", dry run" } else { "" });
+            return Ok(match existing.get(0) {
+                Some(r) => {
+                    let before = steps(&serde_json::from_str(s(&r[0])).unwrap_or(V::Null));
+                    let added: Vec<_> = now.iter().filter(|x| !before.contains(x)).cloned().collect();
+                    let removed: Vec<_> = before.iter().filter(|x| !now.contains(x)).cloned().collect();
+                    format!("Automation {}: change ({state}){}{}
+Automations", s(&f["name"]), if added.is_empty() { String::new() } else { format!(" + {}", added.join(", ")) }, if removed.is_empty() { String::new() } else { format!(" − {}", removed.join(", ")) })
+                }
+                None => format!("New automation {} ({state}): {}
+Automations", s(&f["name"]), now.join(" → ")),
+            });
+        }
+        if a["flowUndo"].is_string() {
+            return Ok(format!("Undo automation {}", s(&a["flowUndo"])));
+        }
         if let Some(code) = a["area"].as_str() {
             let now = self.area_now(code)?;
             let name = |c: i64| AREA_MODES.iter().find(|m| m.1 == c).map(|m| m.2).unwrap_or("Allow");
@@ -112,6 +154,24 @@ impl Ui<'_> {
         Ok(format!("{}: {} → {}\n{place}", title.split(" (").next().unwrap_or(title), show(&self.current(key)), show(&a["value"])))
     }
     fn apply_action(&mut self, a: &V) -> Result<V> {
+        if a["flow"].is_object() || a["flowUndo"].is_string() {
+            let target = if a["flow"].is_object() { a["flow"].clone() } else { a["previous"].clone() };
+            let name = if a["flow"].is_object() { s(&a["flow"]["name"]).to_string() } else { s(&a["flowUndo"]).to_string() };
+            let flows = self.automation_list()?;
+            let before = flows.into_iter().find(|f| s(&f["name"]).eq_ignore_ascii_case(&name));
+            let undo = json!({"flowUndo":name,"previous":before.clone().unwrap_or(V::Null)});
+            if let Some(b) = &before {
+                self.exec("DELETE FROM flows WHERE id=?", json!([b["id"]]))?;
+            }
+            if target.is_object() {
+                let mut t = target;
+                if let Some(b) = &before {
+                    t["id"] = b["id"].clone();
+                }
+                self.automation_save(&t)?;
+            }
+            return Ok(undo);
+        }
         if let Some(code) = a["area"].as_str() {
             let now = self.area_now(code)?;
             let id = if now.is_null() { -1 } else { num(&now[1]) };
@@ -149,6 +209,9 @@ impl Ui<'_> {
                 actions.push(json!({"area":w,"mode":mode}));
             }
         }
+        if let Some(f) = Self::flow_from_words(text) {
+            actions.push(json!({"flow":f}));
+        }
         if t.contains("screenshot") {
             actions.push(json!({"key":"privacyScreen","value":t.contains("block") || t.contains("no screenshot")}));
         }
@@ -169,6 +232,7 @@ impl Ui<'_> {
             "You configure the Spam Denied SMS app. Turn the user's request into setting actions.\n\
 Allowed actions only:\n- {{\"key\":\"<key>\",\"value\":true|false}} for on/off settings, a number for aiMaxReplies, or the full new text for instructions (write the user's rule as an instruction to the AI, and keep any existing instructions they did not ask to change)\n\
 - {{\"area\":\"<3-digit area code>\",\"mode\":\"block\"|\"sales\"|\"allow\"}} for area code rules (contacts and existing conversations are always exempt)\n\
+- {{\"flow\":{{\"name\":\"...\",\"enabled\":false,\"nodes\":[...]}}}} to create or replace an automation by name. Node types: Match (match:{{mode:any|exact|contains|starts|ends|wildcard|regex|similar,pattern}}), Reply (texts:[...]), Window (start,end HH:MM, days 1-7), Cooldown (seconds), Delay (seconds), WaitReply (timeout, else), Menu (prompt, options:[{{key,label,next}}]), Faq, Proposal (instructions), Handoff (text), End. Each node has id and next. New automations stay off unless the user asked to turn them on.\n\
 Settings (key | title | where | type | current):\n{}\n\
 AI replies are turned on per conversation from that conversation's menu; there is no global auto-reply switch.\n\
 Reply with JSON only: {{\"actions\":[...],\"unmapped\":[\"part of the request you cannot do with these actions\"],\"summary\":\"one short sentence\"}}\n\
@@ -289,5 +353,32 @@ The user is in the {} settings.\nRequest: {}",
             _ => return Err("Unknown setup action".into()),
         }
         Ok(())
+    }
+}
+
+impl Ui<'_> {
+    fn automation_list(&mut self) -> Result<Vec<V>> {
+        let prefs = self.engine_prefs();
+        let now = self.p["now"].as_i64().unwrap_or(0);
+        let mut rt = crate::engine::store::Rt { host: &mut *self.host, prefs, now, zone: 0, seed: 1 };
+        rt.flows()
+    }
+    fn automation_save(&mut self, f: &V) -> Result<String> {
+        let prefs = self.engine_prefs();
+        let now = self.p["now"].as_i64().unwrap_or(0);
+        let mut rt = crate::engine::store::Rt { host: &mut *self.host, prefs, now, zone: 0, seed: 1 };
+        rt.save_flow(f)
+    }
+    /// Plain words such as: when someone texts "hours", reply "We open at 9".
+    fn flow_from_words(text: &str) -> Option<V> {
+        let re = crate::engine::matcher::compile(r#"(?:when|if)\s+(?:someone|anyone|they|people|a person)?\s*(?:texts?|says?|sends?|asks?(?:\s+about)?|writes?)\s+["“]?([^"”,]+?)["”]?\s*,?\s*(?:then\s+)?(?:reply|respond|answer|say|text back)(?:\s+with)?\s+["“]?(.+?)["”]?\s*$"#).ok()?;
+        let c = re.captures(text.trim())?;
+        let (word, reply) = (c[1].trim().to_string(), c[2].trim().to_string());
+        if word.is_empty() || reply.is_empty() {
+            return None;
+        }
+        Some(json!({"name":format!("Reply to {word}"),"enabled":false,"dry":true,"nodes":[
+            {"id":"match","type":"Match","match":{"mode":"contains","pattern":word},"next":"reply"},
+            {"id":"reply","type":"Reply","texts":[reply]}]}))
     }
 }

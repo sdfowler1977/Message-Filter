@@ -830,3 +830,32 @@ fn the_reply_limit_is_a_slider_and_live_config_counts_fields() {
     let diag = phone.screen(json!(["status"]), json!({}), prefs, json!({})).unwrap().to_string();
     assert!(diag.contains("Live settings fields    4") && diag.contains("Default SMS app    yes") && diag.contains("Automations    0 on of 0"), "{diag}");
 }
+
+#[test]
+fn the_setup_assistant_authors_automations_with_preview_and_undo() {
+    let phone = Phone::new();
+    // Offline fallback understands a plain-words automation.
+    let plan = phone.screen(json!(["assistantRun", "", "when someone texts hours, reply We open at 9"]), json!({}), json!({}), json!({})).unwrap();
+    let text = effects_text(&plan);
+    assert!(text.contains("New automation Reply to hours (off, dry run): Match match → Reply reply"), "{text}");
+    let flow = json!({"name":"Reply to hours","enabled":false,"dry":true,"nodes":[{"id":"match","type":"Match","match":{"mode":"contains","pattern":"hours"},"next":"reply"},{"id":"reply","type":"Reply","texts":["We open at 9"]}]});
+    phone.screen(json!(["assistantApply", [{"flow":flow}]]), json!({}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT name,enabled FROM flows", &json!([])), json!([["Reply to hours", 0]]));
+    let mut changed = flow.clone();
+    changed["nodes"][1]["texts"] = json!(["Open 9 to 5"]);
+    changed["nodes"].as_array_mut().unwrap().push(json!({"id":"bye","type":"End"}));
+    changed["nodes"][1]["next"] = json!("bye");
+    let mut model = Phone::new();
+    model.model = json!(json!({"actions":[{"flow":changed}],"unmapped":[],"summary":""}).to_string());
+    model.screen(json!(["assistantApply", [{"flow":flow}]]), json!({}), json!({}), json!({})).unwrap();
+    let diff = effects_text(&model.screen(json!(["assistantRun", "", "add an end step"]), json!({}), json!({}), json!({})).unwrap());
+    assert!(diff.contains("Automation Reply to hours: change (off, dry run) + End bye"), "{diff}");
+    let undo = phone.calls.borrow().iter().rev().find(|c| c[0] == "save" && c[1].get("setupUndo").is_some()).cloned().unwrap()[1]["setupUndo"].clone();
+    phone.screen(json!(["assistantUndo"]), json!({}), json!({"setupUndo":undo}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT count(*) FROM flows", &json!([])), json!([[0]]), "Undo removes the new automation");
+    // An invalid automation from the model is refused with the reason.
+    let mut bad = Phone::new();
+    bad.model = json!(json!({"actions":[{"flow":{"name":"x","nodes":[{"id":"a","type":"Teleport"}]}}],"unmapped":[],"summary":""}).to_string());
+    let refused = effects_text(&bad.screen(json!(["assistantRun", "", "teleport"]), json!({}), json!({}), json!({})).unwrap());
+    assert!(refused.contains("The automation is not valid") && refused.contains("unknown step type"), "{refused}");
+}
