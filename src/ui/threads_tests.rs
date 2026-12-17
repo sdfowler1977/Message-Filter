@@ -778,6 +778,10 @@ fn automations_are_built_from_templates_edited_tried_and_saved() {
     let state = json!({"editing": editing});
     let tried = phone.screen(json!(["autoTry"]), state.clone(), prefs.clone(), json!({"tryText":"how much is it?"})).unwrap();
     assert!(tried.to_string().contains("Would send: Hi Sample, prices are on our menu"), "{tried}");
+    // Switches flipped in the editor survive opening a step.
+    let opened = phone.screen(json!(["autoStep", "reply"]), state.clone(), prefs.clone(), json!({"flowOn":true,"flowDry":false,"flowName":"Prices"})).unwrap();
+    assert_eq!(opened["state"]["editing"]["enabled"], true);
+    assert_eq!(opened["state"]["editing"]["name"], "Prices");
     // Step editor round trip: change the reply text.
     let step = phone.screen(json!(["autoStep", "reply"]), state.clone(), prefs.clone(), json!({})).unwrap();
     assert!(step.to_string().contains("segment"), "the reply step shows its SMS segment count");

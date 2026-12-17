@@ -149,6 +149,24 @@ impl Ui<'_> {
     fn flow_by_id(&mut self, id: &str) -> Result<V> {
         self.rt(|rt| rt.flows())?.into_iter().find(|f| s(&f["id"]) == id).ok_or_else(|| "That automation no longer exists".to_string())
     }
+    /// The editor's name, priority and switches live in the open draft, so opening a step
+    /// or adding one never loses them.
+    fn capture_header(&mut self) {
+        if !self.nav["editing"].is_object() {
+            return;
+        }
+        if let Some(name) = self.fields["flowName"].as_str() {
+            self.nav["editing"]["name"] = json!(name.trim());
+        }
+        if let Some(p) = self.fields["flowPriority"].as_str() {
+            self.nav["editing"]["priority"] = json!(p.trim().parse::<i64>().unwrap_or(100));
+        }
+        for (field, key) in [("flowOn", "enabled"), ("flowDry", "dry"), ("flowContinue", "continue")] {
+            if self.fields[field].is_boolean() {
+                self.nav["editing"][key] = self.fields[field].clone();
+            }
+        }
+    }
     fn editing(&self) -> Result<V> {
         let f = &self.nav["editing"];
         if f.is_object() { Ok(f.clone()) } else { Err("Open an automation first".into()) }
@@ -156,7 +174,11 @@ impl Ui<'_> {
 
     pub(super) fn automations(&mut self, a: &V) -> Result {
         let id = s(&a[1]).to_string();
+        if matches!(s(&a[0]), "autoStep" | "autoStepAdd" | "autoTry" | "autoHeader" | "autoSave" | "autoDelete") {
+            self.capture_header();
+        }
         match s(&a[0]) {
+            "autoHeader" => {}
             "automations" => {
                 let e = self.engine_prefs();
                 let flows = self.rt(|rt| rt.flows())?;
@@ -266,6 +288,8 @@ Classify, quarantine or deliver, then per-conversation AI", json!(["autoBuiltin"
                     if kind == "bool" {
                         n.push(check(&format!("s_{k}"), title, v == true, V::Null));
                     } else {
+                        // Labels stay visible above filled fields, like big messaging apps.
+                        n.push(note(title));
                         n.push(field(&format!("s_{k}"), title, &shown(v, kind), if matches!(kind, "lines" | "options" | "json") { "lines" } else { "single" }));
                     }
                 }
@@ -706,9 +730,10 @@ Classify, quarantine or deliver, then per-conversation AI", json!(["autoBuiltin"
     fn flow_editor(&mut self, f: &V) {
         let mut n: Nodes = vec![
             field("flowName", "Name", s(&f["name"]), "single"),
-            check("flowOn", "On", f["enabled"] == true, V::Null),
-            check("flowDry", "Dry run · journal only, send nothing", f["dry"] == true, V::Null),
-            check("flowContinue", "Let later automations run after this one replies", f["continue"] == true, V::Null),
+            check("flowOn", "On", f["enabled"] == true, json!(["autoHeader"])),
+            check("flowDry", "Dry run · journal only, send nothing", f["dry"] == true, json!(["autoHeader"])),
+            check("flowContinue", "Let later automations run after this one replies", f["continue"] == true, json!(["autoHeader"])),
+            note("Priority · lower runs first"),
             field("flowPriority", "Priority (lower runs first)", &f["priority"].as_i64().unwrap_or(100).to_string(), "digits"),
             accent("Steps"),
         ];
