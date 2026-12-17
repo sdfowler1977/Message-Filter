@@ -4,6 +4,8 @@ import android.app.*;
 import android.content.*;
 import android.database.*;
 import android.database.sqlite.*;
+import android.net.Uri;
+import android.provider.ContactsContract;
 import android.provider.Telephony;
 import java.util.*;
 import java.util.concurrent.*;
@@ -16,6 +18,7 @@ class Core {
 
   static native String call(String json);
   static native String mms(byte[] data);
+  static native byte[] mmsEncode(String spec,byte[] data);
 
   static final String[] cats = {"General", "Promotion", "Notification", "Transaction", "Junk"};
   static final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -24,6 +27,7 @@ class Core {
   static SharedPreferences p;
 
   static synchronized void init(Context c) {
+    if (app == null) app = c.getApplicationContext();
     if (db != null) return;
     p = c.getSharedPreferences("preferences", 0);
     SQLiteDatabase inbox=c.openOrCreateDatabase("inbox",0,null);
@@ -152,8 +156,64 @@ class Core {
     }
   }
 
+  static Context app;
+  static final Map<String,Long> threads=new java.util.concurrent.ConcurrentHashMap<>();
+  static final String PHONE="[+0-9() .-]{3,}";
+  // Android's own conversation for an address: the thread its texts already live in.
+  // Only reads the provider, so it never creates an empty conversation in other apps.
+  static long threadOf(String address){
+    if(app==null||address==null||!address.matches(PHONE)||app.checkSelfPermission("android.permission.READ_SMS")!=0)return 0;
+    Long hit=threads.get(address);if(hit!=null)return hit;
+    long t=0;
+    try(Cursor q=app.getContentResolver().query(Telephony.Sms.CONTENT_URI,new String[]{"thread_id"},
+        "PHONE_NUMBERS_EQUAL(address,?)",new String[]{address},"date DESC LIMIT 1")){
+      if(q!=null&&q.moveToFirst())t=q.getLong(0);
+    }catch(Exception e){return 0;}
+    if(t>0){threads.put(address,t);members(t);}
+    return t;
+  }
+  // The thread's recipients as Android records them (the user's own number is never listed).
+  static void members(long t){
+    if(t<=0||app==null||query("SELECT 1 FROM members WHERE thread=? LIMIT 1",String.valueOf(t)).length()>0)return;
+    ContentResolver cr=app.getContentResolver();
+    try(Cursor q=cr.query(Uri.parse("content://mms-sms/conversations?simple=true"),new String[]{"recipient_ids"},"_id=?",new String[]{String.valueOf(t)},null)){
+      if(q==null||!q.moveToFirst()||q.isNull(0))return;
+      for(String id:q.getString(0).trim().split(" +")){
+        if(id.isEmpty())continue;
+        try(Cursor a=cr.query(Uri.parse("content://mms-sms/canonical-address/"+id),null,null,null,null)){
+          if(a==null||!a.moveToFirst())continue;
+          String n=a.getString(a.getColumnIndexOrThrow("address"));
+          db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{t,n.matches(PHONE)?DispatchJob.norm(n):n});
+        }
+      }
+    }catch(Exception e){}
+  }
+  // Older rows learn their Android thread the first time history syncs after an update.
+  static void backfill(){
+    JSONArray senders=query("SELECT DISTINCT sender FROM messages WHERE thread=0 AND substr(sender,1,1)='+' LIMIT 400");
+    for(int i=0;i<senders.length();i++){
+      String s=senders.optJSONArray(i).optString(0);
+      long t=threadOf(s);
+      if(t>0)db.execSQL("UPDATE messages SET thread=? WHERE sender=? AND thread=0",new Object[]{t,s});
+    }
+  }
+  // A chat notification titled with a contact's name joins that contact's SMS conversation.
+  static String contactNumber(Context c,String name){
+    if(name==null||name.isEmpty()||c.checkSelfPermission("android.permission.READ_CONTACTS")!=0)return null;
+    try(Cursor q=c.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},
+        ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME+"=?",new String[]{name},null)){
+      if(q!=null&&q.moveToFirst())return q.getString(0);
+    }catch(Exception e){}
+    return null;
+  }
   static long insert(
       String sender, String body, long stamp, String src, JSONObject decision, int seen, int arc)
+      throws Exception {
+    return insert(sender,body,stamp,src,decision,seen,arc,-1);
+  }
+  static long insert(
+      String sender, String body, long stamp, String src, JSONObject decision, int seen, int arc, long thread)
       throws Exception {
     ContentValues v = new ContentValues();
     // MMS from a phone number joins the same conversation as that number's SMS.
@@ -166,6 +226,9 @@ class Core {
     v.put("reason", decision.getString("reason"));
     v.put("seen", seen);
     v.put("archived", arc);
+    if(thread<0)thread=threadOf(v.getAsString("sender"));
+    else members(thread);
+    v.put("thread", Math.max(0,thread));
     return db.insertWithOnConflict("messages", null, v, SQLiteDatabase.CONFLICT_IGNORE);
   }
 
@@ -331,7 +394,7 @@ class Core {
         c.getContentResolver()
             .query(
                 Telephony.Sms.CONTENT_URI,
-                new String[] {"address", "body", "date", "read","type"},
+                new String[] {"address", "body", "date", "read","type","thread_id"},
                 "type IN (1,2) AND date>=?",
                 new String[]{String.valueOf(after)},
                 "date DESC")) {
@@ -344,7 +407,7 @@ class Core {
                   cursor.isNull(0) ? "Unknown" : cursor.getString(0),
                   cursor.isNull(1) ? "" : cursor.getString(1),
                   cursor.getLong(2),
-                  cursor.getInt(3),cursor.getInt(4)==2?"Sent":"SMS"));
+                  cursor.getInt(3),cursor.getInt(4)==2?"Sent":"SMS",cursor.getLong(5)));
         if (batch.length() == 0) break;
         JSONArray results = (JSONArray) invoke("batch", "rows", batch);
         db.beginTransaction();
@@ -359,7 +422,8 @@ class Core {
                     m.getString(4),
                     "Sent".equals(m.getString(4))? j("category",0,"reason","Sent to network"):results.getJSONObject(i),
                     m.getInt(3),
-                    0)
+                    0,
+                    m.getLong(5))
                 > 0) count++;
           }
           db.setTransactionSuccessful();

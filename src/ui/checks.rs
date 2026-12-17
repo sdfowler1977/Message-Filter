@@ -203,7 +203,7 @@ fn compose_only_sends_after_confirmation() {
     );
     assert!(items(&preview["calls"]).is_empty());
     assert_eq!(
-        button_action(&preview["view"]["effects"], "Apply").unwrap(),
+        button_action(&preview["view"]["effects"], "Send").unwrap(),
         json!(["confirmed", ["send", "test", "Hello"]])
     );
 }

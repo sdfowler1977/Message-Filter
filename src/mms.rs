@@ -137,6 +137,106 @@ fn parse(b: &[u8]) -> Option<V> {
     }
     None
 }
+fn uintvar(n: usize, out: &mut Vec<u8>) {
+    let mut tmp = vec![(n & 127) as u8];
+    let mut n = n >> 7;
+    while n > 0 {
+        tmp.push((n & 127) as u8 | 128);
+        n >>= 7;
+    }
+    tmp.reverse();
+    out.extend(tmp);
+}
+fn cstr(v: &str, out: &mut Vec<u8>) {
+    out.extend(v.bytes().filter(|b| *b != 0));
+    out.push(0);
+}
+/// M-Send.req (OMA MMS 1.2 encapsulation): text part plus at most one attachment.
+pub(crate) fn encode(spec: &V, data: &[u8]) -> Result<Vec<u8>, String> {
+    let to: Vec<&str> = spec["to"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
+    if to.is_empty() || to.len() > 20 {
+        return Err("A picture or group message needs 1 to 20 recipients".into());
+    }
+    if to.iter().any(|n| n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit() || b == b'+')) {
+        return Err("Every recipient must be a phone number".into());
+    }
+    let text = s(&spec["text"]);
+    let kind = s(&spec["type"]);
+    if text.trim().is_empty() && data.is_empty() {
+        return Err("Type a message or attach a file".into());
+    }
+    if !data.is_empty() && (kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_graphic()) || !kind.contains('/')) {
+        return Err("Unknown attachment type".into());
+    }
+    let id: String = s(&spec["id"]).chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    let mut b = vec![0x8c, 0x80, 0x98];
+    cstr(if id.is_empty() { "T0" } else { &id }, &mut b);
+    b.extend([0x8d, 0x92, 0x89, 0x01, 0x81]);
+    for n in &to {
+        b.push(0x97);
+        cstr(&format!("{n}/TYPE=PLMN"), &mut b);
+    }
+    b.extend([0x86, 0x81, 0x90, 0x81, 0x84, 0xa3]);
+    let mut parts: Vec<(Vec<u8>, &[u8])> = vec![];
+    if !text.is_empty() {
+        let mut h = vec![0x03, 0x83, 0x81, 0xea, 0x8e];
+        cstr("text.txt", &mut h);
+        parts.push((h, text.as_bytes()));
+    }
+    if !data.is_empty() {
+        let mut h = vec![];
+        cstr(kind, &mut h);
+        let ext = kind.rsplit('/').next().unwrap_or("bin");
+        h.push(0x8e);
+        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        cstr(&format!("attachment.{ext}"), &mut h);
+        parts.push((h, data));
+    }
+    uintvar(parts.len(), &mut b);
+    for (h, d) in parts {
+        uintvar(h.len(), &mut b);
+        uintvar(d.len(), &mut b);
+        b.extend(h);
+        b.extend(d);
+    }
+    Ok(b)
+}
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_local_filter_Core_mmsEncode(
+    env: jni::JNIEnv,
+    _: jni::objects::JClass,
+    spec: jni::objects::JString,
+    data: jni::objects::JByteArray,
+) -> jni::sys::jbyteArray {
+    let mut env = env;
+    let spec: String = env.get_string(&spec).map(|x| x.into()).unwrap_or_default();
+    let data = env.convert_byte_array(data).unwrap_or_default();
+    let spec: V = serde_json::from_str(&spec).unwrap_or(V::Null);
+    match encode(&spec, &data) {
+        Ok(b) => env.byte_array_from_slice(&b).map(|x| x.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+#[test]
+fn mms_send_request_round_trips_through_the_reader() {
+    let spec = json!({"to":["+17025550101","+17025550102"],"text":"Look at this","type":"image/jpeg","id":"T1"});
+    let mut b = encode(&spec, b"\xff\xd8JPEGDATA").unwrap();
+    assert_eq!(&b[..3], &[0x8c, 0x80, 0x98]);
+    let want = b"\x97+17025550101/TYPE=PLMN\0\x97+17025550102/TYPE=PLMN\0";
+    assert!(b.windows(want.len()).any(|w| w == want));
+    b[1] = 0x84;
+    let r = parse(&b).unwrap();
+    assert_eq!(r["parts"][0][3], "Look at this");
+    assert_eq!(r["parts"][1][0], "image/jpeg");
+    let (at, n) = (r["parts"][1][1].as_u64().unwrap() as usize, r["parts"][1][2].as_u64().unwrap() as usize);
+    assert_eq!(&b[at..at + n], b"\xff\xd8JPEGDATA");
+    assert!(encode(&json!({"to":["Bank"],"text":"x"}), &[]).is_err());
+    assert!(encode(&json!({"to":["+1"],"text":" "}), &[]).is_err());
+    let long = "x".repeat(300);
+    let r2 = parse(&{ let mut x = encode(&json!({"to":["+1"],"text":long}), &[]).unwrap(); x[1] = 0x84; x }).unwrap();
+    assert_eq!(r2["parts"][0][3], json!(long));
+}
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "system" fn Java_local_filter_Core_mms(

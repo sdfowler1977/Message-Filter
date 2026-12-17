@@ -694,3 +694,51 @@ fn the_setup_assistant_writes_reply_instructions() {
     phone.screen(json!(["assistantApply", [{"key":"threadInstructions","value":"Ask who they work for"}]]), json!({"thread":"+17025550101"}), json!({}), json!({})).unwrap();
     assert_eq!(phone.sql("SELECT value FROM thread_settings WHERE phone='+17025550101' AND key='instructions'", &json!([])), json!([["Ask who they work for"]]));
 }
+
+#[test]
+fn android_threads_decide_conversations_and_chat_messages_join_their_sms_thread() {
+    let mut phone = Phone::new();
+    phone.names = json!({"+17025550101":"Alice Smith","+17025550102":"Bob Jones"});
+    phone.text("+17025550101", "Lunch?", 10, "SMS", 0);
+    let chat = phone.text("+17025550101", "Sent you the menu", 20, "com.whatsapp", 0);
+    let group1 = phone.text("+17025550101", "Group: who is driving?", 30, "MMS", 0);
+    let group2 = phone.text("+17025550102", "I can drive", 40, "MMS", 0);
+    phone.exec("UPDATE messages SET thread=5 WHERE sender='+17025550101' AND id<?", &json!([group1]));
+    phone.exec("UPDATE messages SET thread=9 WHERE id IN (?,?)", &json!([group1, group2]));
+    phone.exec("UPDATE messages SET thread=5 WHERE id=?", &json!([chat]));
+    for (t, n) in [(5, "+17025550101"), (9, "+17025550101"), (9, "+17025550102")] {
+        phone.exec("INSERT INTO members VALUES(?,?)", &json!([t, n]));
+    }
+    let list = phone.main(json!({"page":"Inbox"}), json!({"hub":true})).to_string();
+    assert!(list.contains("Alice Smith, Bob Jones"), "the group thread is one conversation named for its members: {list}");
+    assert!(list.contains(r#"["thread","group:9","SMS",9]"#), "{list}");
+    let one = phone.main(json!({"thread":"+17025550101","source":"SMS"}), json!({"hub":true})).to_string();
+    assert!(one.contains("Lunch?") && one.contains("Sent you the menu") && one.contains("via WhatsApp"), "chat joins the SMS thread: {one}");
+    assert!(!one.contains("who is driving"), "group texts stay in the group: {one}");
+    let grp = phone.main(json!({"thread":"group:9","source":"SMS"}), json!({"hub":true})).to_string();
+    assert!(grp.contains("who is driving") && grp.contains("I can drive") && grp.contains("Bob Jones") && !grp.contains("Lunch?"), "{grp}");
+}
+
+#[test]
+fn group_threads_and_attachments_send_as_mms_to_every_member() {
+    let phone = Phone::new();
+    for n in [ALICE, BOB] {
+        phone.exec("INSERT INTO members VALUES(9,?)", &json!([n]));
+    }
+    let screen = phone.main(json!({"thread":"group:9","source":"SMS"}), json!({"hub":true})).to_string();
+    assert!(screen.contains(r#"["composer","body","MMS message",["quickSend","group:9"],["listen"],["attach"]"#), "{screen}");
+    phone
+        .screen(json!(["quickSend", "group:9"]), json!({"thread":"group:9","source":"SMS"}), json!({"send":true}), json!({"body":"Dinner at 7?"}))
+        .unwrap();
+    assert!(phone.calls.borrow().contains(&json!(["sendMms", [ALICE, BOB], "Dinner at 7?", 9])));
+    phone
+        .screen(json!(["quickSend", ALICE]), json!({"thread":ALICE,"source":"SMS"}), json!({"send":true,"attachName":"cat.jpg"}), json!({"body":""}))
+        .unwrap();
+    assert!(phone.calls.borrow().contains(&json!(["sendMms", [ALICE], "", 0])), "a picture alone may be sent");
+    let review = phone
+        .screen(json!(["reviewSms"]), json!({}), json!({"send":true}), json!({"to":"+17025550101, 702-555-0102","body":"Hi all"}))
+        .unwrap()
+        .to_string();
+    assert!(review.contains("Send a group message to 2 people?") && review.contains(r#"["confirmed",["sendMms",["+17025550101","+17025550102"],"Hi all",0]]"#), "{review}");
+    assert!(review.contains(r#"["button","Send""#) || review.contains("\"Send\""), "{review}");
+}

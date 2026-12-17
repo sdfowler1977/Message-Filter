@@ -65,6 +65,7 @@ final class Platform {
     out.put("misses",p.getInt("misses",0));
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
     out.put("aiInstructions",get("aiInstructions"));
+    out.put("attachName",get("attachName"));
     String undo=get("setupUndo");
     out.put("setupUndo",undo.startsWith("[")?new JSONArray(undo):new JSONArray());
     return out;
@@ -255,6 +256,9 @@ final class Platform {
       }
       case "speak":speak(c,r.getString(1));break;
       case "listen":c.listen();break;
+      case "attach":c.attach();break;
+      case "dropAttachment":p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();break;
+      case "sendMms":Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3));break;
       case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)));
       case "remote":{
         String id=r.getString(1),model=r.getString(2);
@@ -295,6 +299,12 @@ final class Platform {
           String pkg=info.activityInfo.packageName;
           if(seen.add(pkg)&&!pkg.equals(c.getPackageName())&&!pkg.equals(sms))
             apps.put(a(pkg,info.loadLabel(pm).toString()));
+        }
+        for(String pkg:p.getStringSet("chatApps",new TreeSet<>())){
+          if(!seen.add(pkg)||pkg.equals(sms))continue;
+          String label=pkg;
+          try{label=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString();}catch(Exception e){}
+          apps.put(a(pkg,label));
         }
         return apps;
       }

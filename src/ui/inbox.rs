@@ -2,6 +2,28 @@ use super::*;
 const COLUMNS: &str = "sender,body,category,stamp,source,reason,seen,archived,id";
 const SOURCE: &str = "CASE WHEN source IN ('Sent','MMS') THEN 'SMS' ELSE source END";
 const PAGE: i64 = 60;
+// Android group threads (more than one member) are their own conversation. A one-to-one
+// thread is its number, so texts, MMS and chat messages joined to that thread share it.
+const GROUPS: &str = "(SELECT thread FROM members GROUP BY thread HAVING count(*)>1)";
+const KEY: &str = "CASE WHEN thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1) THEN 't'||thread ELSE sender||'|'||(CASE WHEN thread>0 OR source IN ('SMS','Sent','MMS') THEN 'SMS' ELSE source END) END";
+
+/// The app a chat notification came from, as people call it.
+pub(super) fn app_name(package: &str) -> String {
+    match package {
+        "com.whatsapp" | "com.whatsapp.w4b" => "WhatsApp".into(),
+        "org.telegram.messenger" => "Telegram".into(),
+        "com.facebook.orca" => "Messenger".into(),
+        "org.thoughtcrime.securesms" => "Signal".into(),
+        "com.instagram.android" => "Instagram".into(),
+        "com.discord" => "Discord".into(),
+        "com.Slack" => "Slack".into(),
+        other => {
+            let last = other.rsplit('.').next().unwrap_or(other);
+            let mut c = last.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
+    }
+}
 
 fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
     let page = s(&nav["page"]);
@@ -47,6 +69,25 @@ fn thread_source(v: &V) -> &str {
 }
 
 impl Ui<'_> {
+    /// Members of an Android group thread, or none for a one-to-one thread.
+    pub(super) fn members(&mut self, thread: i64) -> Result<Vec<String>> {
+        if thread <= 0 {
+            return Ok(vec![]);
+        }
+        let rows = self.query("SELECT number FROM members WHERE thread=? ORDER BY number", json!([thread]))?;
+        Ok(items(&rows).iter().map(|r| s(&r[0]).to_owned()).collect())
+    }
+    /// What a conversation is called: the contact's name, or every member of a group.
+    pub(super) fn title_of(&mut self, key: &str) -> Result<String> {
+        if let Some(t) = key.strip_prefix("group:") {
+            let members = self.members(t.parse().unwrap_or(0))?;
+            let names = self.names(members.iter().map(|m| json!(m)).collect())?;
+            let list: Vec<String> = members.iter().map(|m| names[m].as_str().filter(|x| !x.is_empty()).unwrap_or(m).to_owned()).collect();
+            return Ok(if list.is_empty() { "Group".into() } else { list.join(", ") });
+        }
+        let names = self.names(vec![json!(key)])?;
+        Ok(names[key].as_str().filter(|x| !x.is_empty()).unwrap_or(key).to_owned())
+    }
     fn names(&mut self, senders: Vec<V>) -> Result<V> {
         if senders.is_empty() {
             return Ok(json!({}));
@@ -76,7 +117,7 @@ impl Ui<'_> {
         };
         let (sql, params) = selection(&self.nav, &self.p, &named);
         let by = if group {
-            format!(" GROUP BY sender,{SOURCE}")
+            format!(" GROUP BY {KEY}")
         } else {
             String::new()
         };
@@ -87,11 +128,11 @@ impl Ui<'_> {
         let limit = num(&self.nav["limit"]).max(PAGE);
         let (extra, order) = if group {
             (
-                "count(*),max(printf('%020d:%020d',stamp,id))",
+                "count(*),max(printf('%020d:%020d',stamp,id)),thread",
                 "max(printf('%020d:%020d',stamp,id)) DESC",
             )
         } else {
-            ("1", "stamp DESC,id DESC")
+            ("1,'',thread", "stamp DESC,id DESC")
         };
         let rows = self.query(
             &format!("SELECT {COLUMNS},{extra}{sql}{by} ORDER BY {order} LIMIT {limit}"),
@@ -130,7 +171,11 @@ impl Ui<'_> {
             let copies = num(&m[9]);
             let source = s(&m[4]);
             let from = s(&m[0]);
-            let who = names[from].as_str().filter(|x| !x.is_empty()).unwrap_or(from);
+            let tid = num(&m[11]);
+            let group_key = format!("group:{tid}");
+            let is_group = group && tid > 0 && self.members(tid)?.len() > 1;
+            let title = if is_group { self.title_of(&group_key)? } else { String::new() };
+            let who = if is_group { title.as_str() } else { names[from].as_str().filter(|x| !x.is_empty()).unwrap_or(from) };
             let heading = format!(
                 "{}{}{}",
                 if m[6] == 0 { "\u{2022}  " } else { "" },
@@ -141,8 +186,10 @@ impl Ui<'_> {
                     String::new()
                 }
             );
-            let act = if group {
-                json!(["thread", from, thread_source(&m[4])])
+            let act = if is_group {
+                json!(["thread", group_key, "SMS", tid])
+            } else if group {
+                json!(["thread", from, if tid > 0 { "SMS" } else { thread_source(&m[4]) }])
             } else {
                 json!(["view", m[8]])
             };
@@ -153,7 +200,7 @@ impl Ui<'_> {
                 m[2],
                 m[1],
                 m[3],
-                source,
+                if matches!(source, "SMS" | "Sent" | "MMS") { source.to_owned() } else { app_name(source) },
                 act
             ]));
         }
@@ -166,16 +213,29 @@ impl Ui<'_> {
         let who = s(&self.nav["thread"]).to_string();
         let src = thread_source(&self.nav["source"]).to_string();
         let found = s(&self.nav["threadSearch"]).to_owned();
-        let base = format!(
-            " FROM messages WHERE sender=? AND ({SOURCE})=? AND instr(lower(body),lower(?))>0 AND id NOT IN (SELECT id FROM delivery)"
-        );
-        let total = num(&self.query(&format!("SELECT count(*){base}"), json!([who, src, found]))?[0][0]);
+        let is_group = who.starts_with("group:");
+        let tid: i64 = who.strip_prefix("group:").and_then(|t| t.parse().ok()).unwrap_or(0);
+        // A group is its Android thread; a one-to-one conversation is the number's texts plus
+        // chat messages joined to its thread, never that number's group threads.
+        let base = if is_group {
+            " FROM messages WHERE thread=?1 AND ?2=?2 AND ?3=?3 AND instr(lower(body),lower(?4))>0 AND id NOT IN (SELECT id FROM delivery)".to_owned()
+        } else {
+            format!(" FROM messages WHERE sender=?2 AND (({SOURCE})=?3 OR (thread>0 AND ?3='SMS')) AND thread NOT IN {GROUPS} AND ?1=?1 AND instr(lower(body),lower(?4))>0 AND id NOT IN (SELECT id FROM delivery)")
+        };
+        let args = json!([tid, who, src, found]);
+        let total = num(&self.query(&format!("SELECT count(*){base}"), args.clone())?[0][0]);
         let limit = num(&self.nav["threadLimit"]).max(PAGE);
         let mut rows = items(&self.query(
             &format!("SELECT {COLUMNS}{base} ORDER BY stamp DESC,id DESC LIMIT {limit}"),
-            json!([who, src, found]),
+            args,
         )?)
         .to_vec();
+        let names = if is_group {
+            let senders: Vec<V> = rows.iter().map(|m| m[0].clone()).collect();
+            self.names(senders)?
+        } else {
+            json!({})
+        };
         rows.reverse();
         let mut n = vec![];
         if !found.is_empty() {
@@ -198,6 +258,15 @@ impl Ui<'_> {
                 "Junk"
             } else {
                 ""
+            };
+            let from_app = !matches!(s(&m[4]), "SMS" | "Sent" | "MMS");
+            let status = if from_app {
+                format!("via {}", app_name(s(&m[4])))
+            } else if is_group && !out {
+                let n = s(&m[0]);
+                names[n].as_str().filter(|x| !x.is_empty()).unwrap_or(n).to_owned()
+            } else {
+                status.to_owned()
             };
             let chosen = self.nav["selected"] == m[8];
             n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen]));
@@ -260,8 +329,7 @@ impl Ui<'_> {
         let page = s(&self.nav["page"]).to_string();
         let thread = s(&self.nav["thread"]).to_string();
         let heading = if !thread.is_empty() {
-            let names = self.names(vec![json!(thread)])?;
-            names[&thread].as_str().filter(|x| !x.is_empty()).unwrap_or(&thread).to_string()
+            self.title_of(&thread)?
         } else if page.is_empty() || page == "Inbox" {
             "Messages".to_string()
         } else {
@@ -302,7 +370,10 @@ impl Ui<'_> {
             ])
         });
         let sms_thread = !thread.is_empty() && thread_source(&self.nav["source"]) == "SMS";
-        let bottom = if sms_thread {
+        let composer = json!(["composer", "body", if thread.starts_with("group:") || !s(&self.p["attachName"]).is_empty() { "MMS message" } else { "Text message" }, ["quickSend", thread], ["listen"], ["attach"], self.p["attachName"]]);
+        let bottom = if thread.starts_with("group:") {
+            json!(["stack", [output(), composer]])
+        } else if sms_thread {
             let cfg = self.call(json!(["agentRead", thread]))?;
             let on = cfg[0] != "OFF";
             let status = if on { self.call(json!(["aiStatus", thread]))? } else { json!("") };
@@ -319,7 +390,7 @@ impl Ui<'_> {
                 [
                     output(),
                     actions,
-                    ["composer", "body", "Text message", ["quickSend", thread], ["listen"]]
+                    composer
                 ]
             ])
         } else if num(&self.p["waiting"]) > 0 {
@@ -624,11 +695,20 @@ impl Ui<'_> {
                 if !flag(&self.p["send"]) {
                     self.call(json!(["permission", "SEND_SMS", 22]))?;
                 } else {
-                    self.confirm(
-                        &format!("Send to {to}?"),
-                        &format!("{b}\n\nCarrier charges may apply."),
-                        json!(["send", to, b]),
-                    );
+                    let list: Vec<String> = to.split([',', ';']).map(str::trim).filter(|x| !x.is_empty()).map(crate::phone::addr).collect();
+                    if list.len() > 1 {
+                        self.confirm(
+                            &format!("Send a group message to {} people?", list.len()),
+                            &format!("{}\n\n{b}\n\nSent as MMS. Carrier charges may apply.", list.join(", ")),
+                            json!(["sendMms", list, b, 0]),
+                        );
+                    } else {
+                        self.confirm(
+                            &format!("Send to {to}?"),
+                            &format!("{b}\n\nCarrier charges may apply."),
+                            json!(["send", to, b]),
+                        );
+                    }
                 }
             }
             "findContact" => {
@@ -675,6 +755,14 @@ impl Ui<'_> {
             "listen" => {
                 self.call(json!(["listen"]))?;
             }
+            "attach" => {
+                self.call(json!(["attach"]))?;
+            }
+            "dropAttachment" => {
+                self.call(json!(["dropAttachment"]))?;
+                self.p["attachName"] = json!("");
+                self.refresh();
+            }
             "replyNow" => {
                 let done = self.call(json!(["replyNow", a[1]]))?;
                 if done["queued"] == true {
@@ -687,16 +775,30 @@ impl Ui<'_> {
             "quickSend" => {
                 let to = s(&a[1]).to_owned();
                 let b = s(&self.fields["body"]).trim().to_owned();
-                required(&b, "Type a message")?;
+                let attached = !s(&self.p["attachName"]).is_empty();
+                if !attached {
+                    required(&b, "Type a message")?;
+                }
                 if !flag(&self.p["send"]) {
                     self.call(json!(["permission", "SEND_SMS", 22]))?;
                     return Ok(());
                 }
-                self.call(json!(["send", to, b]))?;
+                if let Some(tid) = to.strip_prefix("group:") {
+                    let tid: i64 = tid.parse().map_err(|_| "Unknown group")?;
+                    let list: Vec<V> = items(&self.call(json!(["query", "SELECT number FROM members WHERE thread=? ORDER BY number", [tid]]))?)
+                        .iter()
+                        .map(|r| r[0].clone())
+                        .collect();
+                    self.call(json!(["sendMms", list, b, tid]))?;
+                } else if attached {
+                    self.call(json!(["sendMms", [to], b, 0]))?;
+                } else {
+                    self.call(json!(["send", to, b]))?;
+                }
                 self.out.push(json!(["toEnd"]));
                 self.refresh();
             }
-            "send" => {
+            "send" | "sendMms" => {
                 self.call(a.clone())?;
                 self.close(1);
                 self.refresh();

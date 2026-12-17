@@ -93,6 +93,41 @@ public final class Delivery extends BroadcastReceiver {
     }
   }
 
+  // Picture and group messages: Rust builds the M-Send.req, Android's MMS service sends it.
+  static void sendMms(Context c,JSONArray to,String text,long thread)throws Exception{
+    if(!primary(c))throw new Exception("Choose Spam Denied as the default SMS app to send picture and group messages");
+    JSONArray nums=new JSONArray();Set<String> set=new TreeSet<>();
+    for(int i=0;i<to.length();i++){
+      invoke("compose_check","number",to.getString(i));
+      String n=DispatchJob.norm(to.getString(i));if(set.add(n))nums.put(n);
+    }
+    if(nums.length()==0)throw new Exception("Add a recipient");
+    String file=p.getString("attachFile",""),type=p.getString("attachType",""),name=p.getString("attachName","");
+    byte[] data=new byte[0];
+    if(!file.isEmpty()){
+      java.io.File f=MediaFiles.file(c,file);data=new byte[(int)f.length()];
+      try(java.io.DataInputStream in=new java.io.DataInputStream(new java.io.FileInputStream(f))){in.readFully(data);}
+    }
+    long now=System.currentTimeMillis();
+    byte[] pdu=mmsEncode(j("to",nums,"text",text,"type",type,"id","T"+Long.toHexString(now)).toString(),data);
+    if(pdu==null)throw new Exception(text.trim().isEmpty()&&data.length==0?"Type a message or attach a file":"Could not build the MMS");
+    try(java.io.FileOutputStream out=new java.io.FileOutputStream(MediaFiles.file(c,now+".send"))){out.write(pdu);}
+    if(thread<=0){
+      try{thread=Telephony.Threads.getOrCreateThreadId(c,set);}catch(Exception e){thread=0;}
+    }
+    if(thread>0&&nums.length()>1)for(String n:set)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{thread,n});
+    String body=text+(name.isEmpty()?"":(text.isEmpty()?"":"\n")+"\uD83D\uDCCE "+name);
+    long id=insert(nums.getString(0),body,now,"Sent",j("category",0,"reason","Sending"),1,0,thread);
+    if(id<0)throw new Exception("Already queued");
+    p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();
+    Intent result=new Intent(c,Delivery.class).setData(Uri.parse("localfilter://mms/"+id)).putExtra("id",id).putExtra("uri","").putExtra("count",1);
+    try{
+      SmsManager.getDefault().sendMultimediaMessage(c,MediaFiles.uri(c,now+".send"),null,null,
+        PendingIntent.getBroadcast(c,0,result,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT));
+    }catch(Exception e){finish(c,id,null,false);throw e;}
+    refresh(c);
+  }
+
   static void finish(Context c, long id, Uri uri, boolean ok) {
     db.execSQL(
         "UPDATE messages SET reason=? WHERE id=?",

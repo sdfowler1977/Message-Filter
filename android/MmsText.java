@@ -134,7 +134,7 @@ public final class MmsText extends JobService {
           db.beginTransaction();
           try {
             long local=insert(row.getString(0),row.getString(1),row.getLong(3),"MMS",result,
-                row.getInt(6),result.getInt("category")==4 && on("archive")?1:0);
+                row.getInt(6),result.getInt("category")==4 && on("archive")?1:0,row.getLong(5));
             if (local>0) {
               Smart.remember(local,prior,result);
               saved++;

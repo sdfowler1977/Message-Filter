@@ -36,6 +36,10 @@ pub(super) fn schema(v: &V) -> V {
     if version < 5 {
         sql.push("ALTER TABLE decisions ADD COLUMN protected INTEGER NOT NULL DEFAULT 0");
     }
+    // Android's thread_id is the canonical conversation; 0 means not known yet.
+    if version < 6 {
+        sql.push("ALTER TABLE messages ADD COLUMN thread INTEGER NOT NULL DEFAULT 0");
+    }
     sql.extend([
     "CREATE TABLE IF NOT EXISTS delivery(id INTEGER PRIMARY KEY,deadline INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS thread_settings(phone TEXT,key TEXT,value TEXT,PRIMARY KEY(phone,key)) WITHOUT ROWID",
@@ -46,8 +50,10 @@ pub(super) fn schema(v: &V) -> V {
     "CREATE TABLE IF NOT EXISTS prefixes(value TEXT PRIMARY KEY,action INTEGER)",
     "CREATE INDEX IF NOT EXISTS thread_lookup ON messages(sender,source,stamp)",
     "CREATE TABLE IF NOT EXISTS media(stamp INTEGER PRIMARY KEY,pdu BLOB,subscription INTEGER)",
+    "CREATE INDEX IF NOT EXISTS by_thread ON messages(thread,stamp)",
+    "CREATE TABLE IF NOT EXISTS members(thread INTEGER,number TEXT,PRIMARY KEY(thread,number)) WITHOUT ROWID",
     ]);
-    json!({"version":version.max(5),"statements":sql})
+    json!({"version":version.max(6),"statements":sql})
 }
 
 fn settings(p: &V) -> V {

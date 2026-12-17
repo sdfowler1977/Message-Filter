@@ -84,8 +84,7 @@ impl Ui<'_> {
         Ok(None)
     }
     fn thread_name(&mut self, phone: &str) -> Result<String> {
-        let names = self.call(json!(["names", [phone]]))?;
-        Ok(names[phone].as_str().filter(|x| !x.is_empty()).unwrap_or(phone).to_owned())
+        self.title_of(phone)
     }
     fn global_status(&mut self) -> Result<(String, String, String)> {
         let rules = self.query("SELECT count(*),coalesce(sum(kind='Area'),0) FROM rules WHERE enabled=1", json!([]))?;

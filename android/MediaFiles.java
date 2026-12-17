@@ -16,7 +16,7 @@ import org.json.*;
 // single extracted part, never the enclosing message or the SMS database.
 public final class MediaFiles extends ContentProvider {
   static File file(Context c,String name)throws FileNotFoundException{
-    if(name==null||!name.matches("[0-9]{1,19}\\.(pdu|tmp|[0-9]{1,3})"))throw new FileNotFoundException();
+    if(name==null||!name.matches("[0-9]{1,19}\\.(pdu|tmp|send|att|[0-9]{1,3})"))throw new FileNotFoundException();
     File dir=new File(c.getFilesDir(),"media");dir.mkdirs();
     return new File(dir,name);
   }
@@ -41,7 +41,7 @@ public final class MediaFiles extends ContentProvider {
     String name=u.getLastPathSegment();
     File target=file(getContext(),name);
     if(name.endsWith(".tmp")&&mode.contains("w"))return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_WRITE_ONLY);
-    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu"))throw new FileNotFoundException();
+    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu")||name.endsWith(".att"))throw new FileNotFoundException();
     return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_READ_ONLY);
   }
   static void retrieve(Context c,long stamp)throws Exception{

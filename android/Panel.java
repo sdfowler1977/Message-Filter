@@ -362,6 +362,42 @@ public class Panel extends Activity {
   ListView list;Rows rows;
   EditText composerField;String composerKey;
   // Voice typing: the phone's own speech recognizer, offline when the phone supports it.
+  void attach(){
+    Intent i=new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+      .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/*","video/*","audio/*"});
+    try{startActivityForResult(i,47);}catch(ActivityNotFoundException e){toast("No file picker on this phone");}
+  }
+  // Carriers commonly cap MMS near 1 MB, so photos are resized and recompressed like other messaging apps.
+  void attached(Uri u)throws Exception{
+    String type=getContentResolver().getType(u);if(type==null)type="application/octet-stream";
+    String name="attachment";
+    try(android.database.Cursor q=getContentResolver().query(u,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+      if(q!=null&&q.moveToFirst()&&!q.isNull(0))name=q.getString(0);
+    }
+    byte[] data;
+    try(java.io.InputStream in=getContentResolver().openInputStream(u)){
+      java.io.ByteArrayOutputStream all=new java.io.ByteArrayOutputStream();byte[] buf=new byte[65536];int n;
+      while((n=in.read(buf))>0){all.write(buf,0,n);if(all.size()>33554432)throw new Exception("File is too large");}
+      data=all.toByteArray();
+    }
+    if(type.startsWith("image/")&&!type.equals("image/gif")&&data.length>300000){
+      android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inJustDecodeBounds=true;
+      android.graphics.BitmapFactory.decodeByteArray(data,0,data.length,o);
+      o.inSampleSize=1;while(Math.max(o.outWidth,o.outHeight)/o.inSampleSize>1600)o.inSampleSize*=2;o.inJustDecodeBounds=false;
+      android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeByteArray(data,0,data.length,o);
+      if(bm==null)throw new Exception("Could not read that picture");
+      for(int q=85;;q-=15){
+        java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();bm.compress(android.graphics.Bitmap.CompressFormat.JPEG,q,out);
+        data=out.toByteArray();if(data.length<=300000||q<=25)break;
+      }
+      type="image/jpeg";
+    }
+    if(data.length>1000000)throw new Exception("That file is over the 1 MB MMS limit");
+    String file=System.currentTimeMillis()+".att";
+    try(java.io.FileOutputStream out=new java.io.FileOutputStream(MediaFiles.file(this,file))){out.write(data);}
+    p.edit().putString("attachFile",file).putString("attachType",type).putString("attachName",name).apply();
+    show();
+  }
   void listen(){
     Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
       .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -605,12 +641,20 @@ public class Panel extends Activity {
         }
         if(composerField.getParent()!=null)((ViewGroup)composerField.getParent()).removeView(composerField);
         f.widgets.put(name,composerField);
+        composerField.setHint(n.getString(2));
         LinearLayout row=box(true);
+        if(n.length()>5)row.addView(iconButton("attach","Attach a picture or file",()->event(f,n.getJSONArray(5))));
         weight(row,composerField);
         row.addView(iconButton("mic","Voice typing",()->event(f,n.getJSONArray(4))));
         ImageButton send=iconButton("send","Send",()->event(f,n.getJSONArray(3)));
         send.setColorFilter(AQUA);row.addView(send);
-        return row;}
+        String file=n.optString(6,"");
+        if(file.isEmpty()||file.equals("null"))return row;
+        LinearLayout col=box(false),chip=box(true);chip.setGravity(Gravity.CENTER_VERTICAL);
+        weight(chip,label("\uD83D\uDCCE  "+file,14,INK));
+        chip.addView(iconButton("close","Remove attachment",()->event(f,new JSONArray().put("dropAttachment"))));
+        chip.setBackground(surface(CARD,14));chip.setPadding(dp(12),0,dp(4),0);
+        col.addView(chip);col.addView(row);return col;}
       case "empty":{
         LinearLayout l=box(false);l.setGravity(Gravity.CENTER);l.setPadding(0,dp(66),0,dp(66));
         ImageView icon=new ImageView(this);
@@ -694,6 +738,7 @@ public class Panel extends Activity {
       try{
         Delivery.recoverHeld(app);
         int count=history(app,true);
+        backfill();
         if(count>0)refresh(app);
       }catch(Exception e){error(app,e);}
       finally{syncing.set(false);}
@@ -754,6 +799,10 @@ public class Panel extends Activity {
       });return;
     }
     if(k==44){show();return;}
+    if(k==47){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->attached(data.getData()));
+      return;
+    }
     if(k==46){
       ArrayList<String> said=data==null?null:data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
       if(result==RESULT_OK&&said!=null&&!said.isEmpty()&&composerField!=null){
