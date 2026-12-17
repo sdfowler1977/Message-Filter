@@ -224,7 +224,7 @@ fn both_build_paths_include_aicore_future_adapter() {
 
 #[test]
 fn published_screens_are_in_both_rust_libraries() {
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied-0.01.002.apk");
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied-0.01.003.apk");
     let mut archive = ZipArchive::new(File::open(apk).unwrap()).unwrap();
     let contains = |data: &[u8], key: &str| data.windows(key.len()).any(|w| w == key.as_bytes());
     let labels = [

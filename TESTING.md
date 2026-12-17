@@ -1,7 +1,19 @@
-# Spam Denied 0.01.002 verification
+# Spam Denied 0.01.003 verification
 
-[Spam-Denied-0.01.002.apk](distribution/Spam-Denied-0.01.002.apk) uses package local.filter, version 0.01.002, version code 12, signed with the release certificate SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68. [Install and migration](README.md).
+[Spam-Denied-0.01.003.apk](distribution/Spam-Denied-0.01.003.apk) uses package local.filter, version 0.01.003, version code 13, signed with the same release certificate as 0.01.002 (SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68), so it installs over 0.01.002. [Install and migration](README.md).
 
+## 0.01.003 emulator verification
+
+Android 15 (API 35) x86-64 emulator with synthetic contacts and SMS. Rust: 133 lib tests pass (`cargo test --locked`) plus 2 packaging tests (`cd pack && cargo test`), including real-SQLite behavior tests in `src/engine/store_tests.rs` and `src/ui/threads_tests.rs`. Tested both as the default SMS app and with Google Messages holding `ROLE_SMS`.
+
+- **Upgrade in place:** Installed signed `0.01.003` directly over signed `0.01.002` (`adb install -r`). Existing messages, rules and settings survived SQLite v7 additive migration.
+- **Automations engine & UI:** Gallery templates, layered step editor, switch/header persistence, Try preview, Simulator, Journal and Replay ("would act differently today"), Local Stats, Knowledge files, Reply library, Owner commands, optional Guardrails (off by default), Backup/Export without credentials, and Setup Assistant flow authoring with preview/diff/Undo.
+- **Live keyword auto-reply (default and non-default SMS):** Incoming SMS matched keyword rules and sent the rendered template reply both when Spam Denied held `ROLE_SMS` and when Google Messages held `ROLE_SMS`. Cooldown holds were journaled with truthful reasons; conversations with per-thread AI auto-reply enabled were skipped by default.
+- **Scheduled follow-ups & cancel-on-reply:** Dry-run follow-ups journaled the segment count and scheduled the timer without sending; live follow-ups sent the initial reply, scheduled the `WaitReply` timer via `DispatchJob`, fired the follow-up nudge when the timeout elapsed, and canceled the pending follow-up immediately when the contact replied first.
+- **Per-thread automations, opt-outs & chat error reporting:** Per-thread Automations screen showed scheduled follow-ups with Cancel, conversation summary, intent tag (`#pricing`) and mood, plus Take over and Forget. Incoming `STOP` recorded an opt-out in the Opt-outs ledger. Chat notifications without a live `RemoteInput` action reported the real failure reason (`chat notification expired`) in the journal.
+- **Slider & Live Config diagnostics:** Native `SeekBar` slider for AI reply limit persisted across restarts; Live Config reported field count, default SMS role, exact alarm status, Automations count and Export.
+- **Threads, chat apps, MMS out, 7726, blocked numbers, notification replacement & voice messages:** Conversations follow Android's `thread_id`; MessagingStyle chat notifications join contact SMS threads; group and picture MMS build `M-Send.req` in Rust; 7726 reporting moves spam to Junk, blocks the sender and replies once when 7726 asks for the number; blocked numbers sync with Android when default; opt-in notification replacement suppresses duplicate alerts when not default; on-device speech recognition transcribes audio MMS parts.
+- **Device-only items not provable on the emulator:** real carrier MMSC delivery and carrier 7726 replies; real third-party chat-app `RemoteInput` replies (synthetic shell notifications lack a reply action); user-granted `SCHEDULE_EXACT_ALARM`; multi-SIM subscription selection; contact-name rendering for non-AI contacts; screened-call transcription (Android withholds call audio from call-screening apps).
 
 ## 0.01.002 emulator verification
 
