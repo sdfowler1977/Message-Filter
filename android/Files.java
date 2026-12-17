@@ -125,7 +125,10 @@ final class Files {
     String header=(String)invoke("export_header","kind",kind,"preferences",prefs,
         "prefixes",kind==2?query("SELECT value,action FROM prefixes"):a(),
         "rules",kind==1?a():savedRules(),"threads",Runtime.getRuntime().availableProcessors(),
-        "records",query("SELECT count(*) FROM messages").getJSONArray(0).getInt(0));
+        "records",query("SELECT count(*) FROM messages").getJSONArray(0).getInt(0),
+        "automations",kind==2?j("flows",query("SELECT id,name,priority,enabled,body FROM flows"),"library",query("SELECT title,body,tags FROM library"),
+          "kb",query("SELECT source,title,answer,body FROM kb"),"lists",query("SELECT name,value FROM lists"),
+          "consent",query("SELECT key,state,word,stamp FROM consent"),"engine",p.getString("engine","{}")):j());
     try (OutputStream out = c.getContentResolver().openOutputStream(uri, "wt")) {
       if (out == null) throw new IOException("Cannot open destination");
       if(kind==3){out.write(header.getBytes("UTF-8"));return;}
@@ -172,6 +175,20 @@ final class Files {
         for(int i=0;i<prefixes.length();i++){
           JSONArray row=prefixes.getJSONArray(i);
           db.execSQL("INSERT OR REPLACE INTO prefixes VALUES(?,?)",new Object[]{row.getString(0),row.getInt(1)});
+        }
+        JSONObject auto=header.optJSONObject("automations");
+        if(auto!=null&&auto.has("flows")){
+          JSONArray fl=auto.getJSONArray("flows");
+          for(int i=0;i<fl.length();i++){JSONArray r=fl.getJSONArray(i);db.execSQL("INSERT OR REPLACE INTO flows(id,name,priority,enabled,body,updated) VALUES(?,?,?,?,?,0)",new Object[]{r.getString(0),r.getString(1),r.getLong(2),r.getLong(3),r.getString(4)});}
+          JSONArray lib=auto.getJSONArray("library");
+          for(int i=0;i<lib.length();i++){JSONArray r=lib.getJSONArray(i);db.execSQL("INSERT INTO library(title,body,tags) VALUES(?,?,?)",new Object[]{r.getString(0),r.getString(1),r.optString(2,"")});}
+          JSONArray kb=auto.getJSONArray("kb");
+          for(int i=0;i<kb.length();i++){JSONArray r=kb.getJSONArray(i);db.execSQL("INSERT INTO kb(source,title,answer,body) VALUES(?,?,?,?)",new Object[]{r.getString(0),r.getString(1),r.getString(2),r.getString(3)});}
+          JSONArray ls=auto.getJSONArray("lists");
+          for(int i=0;i<ls.length();i++){JSONArray r=ls.getJSONArray(i);db.execSQL("INSERT OR IGNORE INTO lists(name,value) VALUES(?,?)",new Object[]{r.getString(0),r.getString(1)});}
+          JSONArray cs=auto.getJSONArray("consent");
+          for(int i=0;i<cs.length();i++){JSONArray r=cs.getJSONArray(i);db.execSQL("INSERT OR REPLACE INTO consent(key,state,word,stamp) VALUES(?,?,?,?)",new Object[]{r.getString(0),r.getString(1),r.getString(2),r.getLong(3)});}
+          if(p.getString("engine","").isEmpty())p.edit().putString("engine",auto.optString("engine","{}")).apply();
         }
         String line;
         while ((line = reader.readLine()) != null) {

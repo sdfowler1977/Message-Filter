@@ -95,7 +95,7 @@ pub(super) fn header(v: &V) -> Result<V, String> {
         )),
         Some(2) => Ok(json!(format!(
             "{}\n",
-            json!({"version":2,"rules":rules,"preferences":prefs,"prefixes":v["prefixes"]})
+            json!({"version":2,"rules":rules,"preferences":prefs,"prefixes":v["prefixes"],"automations":automations(&v["automations"])})
         ))),
         Some(3) => Ok(json!(serde_json::to_string_pretty(
             &json!({"format":1,"settings":prefs,"rules":rules,
@@ -148,7 +148,37 @@ pub(super) fn restore(v: &V) -> Result<V, String> {
         }
         prefixes.push(row);
     }
-    Ok(json!({"preferences":settings(&header["preferences"]),"rules":rules,"prefixes":prefixes}))
+    Ok(json!({"preferences":settings(&header["preferences"]),"rules":rules,"prefixes":prefixes,"automations":automations(&header["automations"])}))
+}
+
+/// B9: automations travel in the encrypted backup without credentials; invalid flows are dropped.
+fn automations(a: &V) -> V {
+    use crate::engine::{flow, store::scrub};
+    if !a.is_object() {
+        return json!({});
+    }
+    let mut out = json!({});
+    let mut flows = vec![];
+    for r in a["flows"].as_array().into_iter().flatten() {
+        let Ok(mut body) = serde_json::from_str::<V>(s(&r[4])) else { continue };
+        scrub(&mut body);
+        let mut whole = body.clone();
+        whole["name"] = r[1].clone();
+        if s(&r[0]).is_empty() || !flow::validate(&whole).is_empty() {
+            continue;
+        }
+        flows.push(json!([r[0], r[1], r[2], r[3], body.to_string()]));
+    }
+    out["flows"] = json!(flows);
+    for k in ["library", "kb", "lists", "consent"] {
+        let mut rows = a[k].clone();
+        scrub(&mut rows);
+        out[k] = if rows.is_array() { rows } else { json!([]) };
+    }
+    let mut e = serde_json::from_str::<V>(s(&a["engine"])).unwrap_or_else(|_| json!({}));
+    scrub(&mut e);
+    out["engine"] = json!(e.to_string());
+    out
 }
 
 fn quote(text: &str) -> String {
@@ -199,6 +229,23 @@ pub(super) fn rows(v: &V) -> Result<V, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn backups_carry_automations_without_credentials() {
+        let good = json!({"nodes":[{"id":"m","type":"Match","match":{"mode":"any"},"next":"r"},{"id":"r","type":"Reply","texts":["Hi"],"apiToken":"hunter2"}]}).to_string();
+        let bad = json!({"nodes":[{"id":"a","type":"Teleport"}]}).to_string();
+        let q = json!({"kind":2,"rules":[],"preferences":{},"automations":{"flows":[["f1","Hi",1,1,good],["f2","Bad",1,1,bad]],"library":[["Hours","9 to 5",""]],"kb":[],"lists":[["vip","+1"]],"consent":[["+2","out","STOP",5]],"engine":"{\"owners\":[\"+1\"],\"secretKey\":\"x\"}"}});
+        let text = header(&q).unwrap();
+        assert!(!s(&text).contains("hunter2") && !s(&text).contains("secretKey"));
+        let h: V = serde_json::from_str(s(&text)).unwrap();
+        let saved = restore(&json!({"header":h})).unwrap();
+        let a = &saved["automations"];
+        assert_eq!(a["flows"].as_array().unwrap().len(), 1);
+        assert_eq!(a["flows"][0][1], "Hi");
+        assert_eq!(a["consent"][0][1], "out");
+        assert_eq!(a["engine"], "{\"owners\":[\"+1\"]}");
+        let old = restore(&json!({"header":{"version":2,"rules":[],"preferences":{}}})).unwrap();
+        assert_eq!(old["automations"], json!({}), "older backups restore without automations");
+    }
     #[test]
     fn backups_exclude_connection_details_and_keep_switches() {
         let q = json!({"kind":2,"rules":[["Keyword","trees",4,0]],"preferences":{"group":true,"keyServer":"private","serverUrl":"private","routeId":"private","filterOptions":{"areas":false}}});
