@@ -4,6 +4,7 @@ import android.app.*;
 import android.app.job.*;
 import android.content.*;
 import android.os.*;
+import android.net.Uri;
 import java.util.concurrent.*;
 import org.json.*;
 import static local.filter.Core.*;
@@ -31,7 +32,7 @@ public final class DispatchJob extends JobService {
     }
     private String platform(String input){
       try{return j("value",effect(new JSONArray(input))).toString();}
-      catch(Exception e){return j("error",e.getClass().getSimpleName()).toString();}
+      catch(Exception e){String why=e.getMessage();return j("error",why==null||why.isEmpty()?e.getClass().getSimpleName():why).toString();}
     }
     Object effect(JSONArray r)throws Exception{
       switch(r.getString(0)){
@@ -42,6 +43,13 @@ public final class DispatchJob extends JobService {
           db.execSQL(r.getString(1),args);break;
         }
         case "contact":return Lists.contact(c,r.getString(1));
+        case "contactName":{
+          if(c.checkSelfPermission(android.Manifest.permission.READ_CONTACTS)!=0)return "";
+          try(android.database.Cursor q=c.getContentResolver().query(Uri.withAppendedPath(android.provider.ContactsContract.PhoneLookup.CONTENT_FILTER_URI,Uri.encode(r.getString(1))),
+              new String[]{android.provider.ContactsContract.PhoneLookup.DISPLAY_NAME},null,null,null)){
+            return q!=null&&q.moveToFirst()&&q.getString(0)!=null?q.getString(0):"";
+          }catch(Exception e){return "";}
+        }
         case "publish":{
           JSONArray m=r.getJSONArray(1);
           try{Delivery.incoming(c,m.getString(0),m.getString(1),m.getLong(3),m.getInt(5));}
