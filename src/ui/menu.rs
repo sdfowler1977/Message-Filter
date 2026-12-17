@@ -1,0 +1,430 @@
+//! One settings menu. From the conversation list it holds the global settings; inside a
+//! conversation it holds that conversation's settings, which override the global ones.
+use super::*;
+
+// Every global setting, so settings search can find it: (title, where it lives, action).
+const INDEX: &[(&str, &str, &str, &str)] = &[
+    ("Under attack", "Filter › Junk handling", "settingsGroup", "Junk handling"),
+    ("Auto-archive new junk", "Filter › Junk handling", "settingsGroup", "Junk handling"),
+    ("Keep new junk only in Spam Denied", "Filter › Junk handling", "settingsGroup", "Junk handling"),
+    ("Area codes · block or allow whole area codes", "Filter", "areas", ""),
+    ("Smart filtering", "Filter", "smart", ""),
+    ("Filter settings · keywords and options", "Filter", "filterSettings", ""),
+    ("Calls · call screening and spam lists", "Filter", "calls", ""),
+    ("Shared phone prefixes", "Filter › Calls", "prefixes", ""),
+    ("Number subscriptions · FTC, FCC, Castle", "Filter › Calls", "feeds", ""),
+    ("Check a number · API keys", "Filter › Calls", "lookup", ""),
+    ("Rules", "Filter", "nav", "Rules"),
+    ("Filter stats", "Filter", "nav", "Stats"),
+    ("Junk messages", "Filter", "nav", "Junk"),
+    ("Delivery queue", "Filter", "queue", ""),
+    ("Test a message", "Filter", "test", ""),
+    ("Ask about filtering", "Filter", "ask", ""),
+    ("Alert categories · junk and promotion notifications", "Message › Notifications", "alerts", ""),
+    ("Notification permission & channels", "Message › Notifications", "notification", ""),
+    ("Chat apps & duplicate alerts", "Message › Notifications", "chats", ""),
+    ("Screenshots and screen recording", "Message › Privacy", "settingsGroup", "Privacy"),
+    ("Group messages into conversations", "Message › Conversation list", "settingsGroup", "Conversation list"),
+    ("Archived conversations", "Message", "nav", "Archive"),
+    ("Default SMS app", "Message › Default app & access", "smsRole", ""),
+    ("What works with and without default", "Message › Default app & access", "capabilities", ""),
+    ("Guided setup", "Message › Default app & access", "welcome", ""),
+    ("Message access · permissions", "Message › Default app & access", "setup", ""),
+    ("Texts while the phone is closed · battery", "Message › Default app & access", "battery", ""),
+    ("MMS attachments", "Message › Default app & access", "media", ""),
+    ("Data & history · import, backup, export", "Message › Data & diagnostics", "data", ""),
+    ("Diagnostics", "Message › Data & diagnostics", "diagnostics", ""),
+    ("Pause AI in a conversation after I reply manually", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("Skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("AI setup assistant", "AI", "assistantSetup", ""),
+    ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
+    ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
+    ("Models · Queen, on-device, providers", "AI", "models", ""),
+    ("Background & models", "AI", "background", ""),
+    ("Ask Spam Denied", "AI", "ask", ""),
+];
+pub(super) const THREAD_KEYS: [&str; 5] = ["alerts", "speak", "aiLimit", "manualOverride", "sensitive"];
+
+fn entry(title: &str, act: &str, arg: &str) -> V {
+    if arg.is_empty() {
+        button(title, json!([act]))
+    } else {
+        button(title, json!([act, arg]))
+    }
+}
+fn row(title: &str, status: String, act: V) -> V {
+    json!(["button", format!("{title}\n{status}"), act, false])
+}
+fn on_off(v: &str) -> &'static str {
+    if v == "on" { "On" } else { "Off" }
+}
+pub(super) fn limit_text(n: i64) -> String {
+    if n == 0 { "unlimited".into() } else { n.to_string() }
+}
+
+impl Ui<'_> {
+    fn thread_value(&mut self, phone: &str, key: &str) -> Result<Option<String>> {
+        let rows = self.query("SELECT value FROM thread_settings WHERE phone=? AND key=?", json!([phone, key]))?;
+        Ok(rows[0][0].as_str().map(String::from))
+    }
+    fn sender_rule(&mut self, phone: &str) -> Result<Option<(i64, String)>> {
+        let rows = self.query("SELECT id,kind FROM rules WHERE kind IN ('Trust','Sender') AND enabled=1", json!([]))?;
+        let all = self.query("SELECT id,kind,value FROM rules WHERE kind IN ('Trust','Sender')", json!([]))?;
+        let _ = rows;
+        for r in items(&all) {
+            if crate::phone::addr(s(&r[2])) == crate::phone::addr(phone) {
+                return Ok(Some((num(&r[0]), s(&r[1]).to_owned())));
+            }
+        }
+        Ok(None)
+    }
+    fn thread_name(&mut self, phone: &str) -> Result<String> {
+        let names = self.call(json!(["names", [phone]]))?;
+        Ok(names[phone].as_str().filter(|x| !x.is_empty()).unwrap_or(phone).to_owned())
+    }
+    fn global_status(&mut self) -> Result<(String, String, String)> {
+        let rules = self.query("SELECT count(*),coalesce(sum(kind='Area'),0) FROM rules WHERE enabled=1", json!([]))?;
+        let held = if self.p["localJunk"] != false && flag(&self.p["primary"]) { "junk held privately" } else { "junk sorted into Junk" };
+        let filter = format!("{} rules · {} area codes · {held}", num(&rules[0][0]), num(&rules[0][1]));
+        let alerts = (0..5).filter(|i| self.p[format!("alert{i}")].as_bool().unwrap_or(*i != 1 && *i != 4)).count();
+        let message = format!(
+            "Alerts for {alerts} of 5 categories · {}",
+            if flag(&self.p["primary"]) { "default SMS app" } else { "not the default SMS app" }
+        );
+        let ai_on = self.query("SELECT count(*) FROM conversations WHERE ai_takeover_mode!='OFF'", json!([]))?;
+        let model = if s(&self.p["connection"]).is_empty() { "on-device model".to_owned() } else { s(&self.p["connection"]).to_owned() };
+        let ai = format!(
+            "AI on in {} conversations · {model} · {} in a row",
+            num(&ai_on[0][0]),
+            limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))
+        );
+        Ok((filter, message, ai))
+    }
+    fn thread_status(&mut self, phone: &str) -> Result<(String, String, String)> {
+        let filter = match self.sender_rule(phone)? {
+            Some((_, k)) if k == "Trust" => "Custom for this thread · always allow".to_owned(),
+            Some(_) => "Custom for this thread · always block".to_owned(),
+            None => "Inherited from global".to_owned(),
+        };
+        let mut custom = vec![];
+        for k in ["alerts", "speak"] {
+            if let Some(v) = self.thread_value(phone, k)? {
+                custom.push(format!("{} {}", if k == "alerts" { "alerts" } else { "read aloud" }, on_off(&v).to_lowercase()));
+            }
+        }
+        let message = if custom.is_empty() { "Inherited from global".to_owned() } else { format!("Custom for this thread · {}", custom.join(", ")) };
+        let cfg = self.call(json!(["agentRead", phone]))?;
+        let mode = match s(&cfg[0]) { "AUTO_REPLY" => "auto-reply", "DRAFT_ONLY" => "drafts", _ => "off" };
+        let limit = self.thread_value(phone, "aiLimit")?;
+        let custom_ai = mode != "off" || limit.is_some() || self.thread_value(phone, "manualOverride")?.is_some() || self.thread_value(phone, "sensitive")?.is_some();
+        let ai = if custom_ai { format!("Custom for this thread · AI {mode}") } else { "Inherited from global · AI off".to_owned() };
+        Ok((filter, message, ai))
+    }
+    fn setting(&self, title: &str, custom: Option<&str>, inherited: &str, choices: &[(&str, &str)], key: &str) -> Nodes {
+        let status = match custom {
+            Some(v) => format!("Custom for this thread · {}", choices.iter().find(|c| c.1 == v).map(|c| c.0).unwrap_or(v)),
+            None => format!("Inherited from global · {inherited}"),
+        };
+        let mut n = vec![accent(title), note(status)];
+        n.push(line(choices.iter().map(|(t, v)| {
+            json!(["button", t, ["threadSet", key, v], custom == Some(*v)])
+        }).collect()));
+        if custom.is_some() {
+            n.push(button("Reset to global", json!(["threadSet", key, ""])));
+        }
+        n
+    }
+    pub(super) fn menu(&mut self, a: &V) -> Result {
+        let thread = s(&self.nav["thread"]).to_owned();
+        match s(&a[0]) {
+            "settings" if !thread.is_empty() => {
+                let (f, m, ai) = self.thread_status(&thread)?;
+                let name = self.thread_name(&thread)?;
+                self.show(
+                    &format!("{name} settings"),
+                    vec![
+                        note("These settings apply only to this conversation and override the global settings."),
+                        row("Filter", f, json!(["threadGroup", "Filter"])),
+                        row("Message", m, json!(["threadGroup", "Message"])),
+                        row("AI", ai, json!(["threadGroup", "AI"])),
+                        button("Reset all to global", json!(["threadReset"])),
+                    ],
+                );
+            }
+            "settings" => {
+                let (f, m, ai) = self.global_status()?;
+                self.show(
+                    "Settings",
+                    vec![
+                        line(vec![field("q", "Search all settings", "", "single"), button("Search", json!(["settingsSearch"]))]),
+                        button("Set up with AI assistant", json!(["assistantSetup", ""])),
+                        row("Filter", f, json!(["settingsGroup", "Filter"])),
+                        row("Message", m, json!(["settingsGroup", "Message"])),
+                        row("AI", ai, json!(["settingsGroup", "AI"])),
+                        note("Open a conversation and use its menu for settings that apply to that conversation only."),
+                    ],
+                );
+            }
+            "settingsSearch" => {
+                let scope = s(&a[1]).to_owned();
+                let q = s(&self.fields["q"]).trim().to_lowercase();
+                required(&q, "Type what you are looking for")?;
+                let words: Vec<&str> = q.split_whitespace().collect();
+                let n: Nodes = INDEX
+                    .iter()
+                    .filter(|(t, w, _, _)| {
+                        let hay = format!("{t} {w}").to_lowercase();
+                        (scope.is_empty() || w.starts_with(scope.as_str())) && words.iter().all(|x| hay.contains(x))
+                    })
+                    .map(|(t, w, act, arg)| {
+                        let b = entry(&format!("{t}\n{w}"), act, arg);
+                        b
+                    })
+                    .collect();
+                let n = if n.is_empty() { vec![note("No setting matches. Try another word.")] } else { n };
+                self.show("Search results", n);
+            }
+            "settingsGroup" => {
+                let name = s(&a[1]).to_owned();
+                let n = match name.as_str() {
+                    "Filter" => vec![
+                        link("Junk handling", "junkHandling"),
+                        link("Area codes", "areas"),
+                        link("Smart filtering", "smart"),
+                        link("Filter settings", "filterSettings"),
+                        link("Calls and spam lists", "calls"),
+                        button("Rules", json!(["nav", "Rules"])),
+                        button("Filter stats", json!(["nav", "Stats"])),
+                        button("Junk messages", json!(["nav", "Junk"])),
+                        link("Delivery queue", "queue"),
+                        link("Test a message", "test"),
+                        link("Ask about filtering", "ask"),
+                    ],
+                    "Junk handling" => vec![
+                        self.toggle("attack", "Under attack", false),
+                        self.toggle("archive", "Auto-archive new junk", false),
+                        self.toggle("localJunk", "Keep new junk only in Spam Denied", true),
+                        note("Keeping junk out of the system inbox needs the default SMS role. Held texts stay recoverable here."),
+                    ],
+                    "Message" => vec![
+                        json!(["button", "Notifications", ["settingsGroup", "Notifications"], false]),
+                        json!(["button", "Privacy", ["settingsGroup", "Privacy"], false]),
+                        json!(["button", "Conversation list", ["settingsGroup", "Conversation list"], false]),
+                        button("Archived conversations", json!(["nav", "Archive"])),
+                        json!(["button", "Default app & access", ["settingsGroup", "Default app & access"], false]),
+                        json!(["button", "Data & diagnostics", ["settingsGroup", "Data & diagnostics"], false]),
+                    ],
+                    "Notifications" => vec![
+                        link("Alert categories", "alerts"),
+                        link("Notification permission & channels", "notification"),
+                        link("Chat apps & duplicate alerts", "chats"),
+                    ],
+                    "Privacy" => vec![
+                        self.toggle("privacyScreen", "Block screenshots and screen recording", false),
+                        note("Off by default. Turn on to hide Spam Denied from screenshots, screen recording and the recent apps preview."),
+                    ],
+                    "Conversation list" => vec![
+                        self.toggle("group", "Group messages into conversations", true),
+                        note("Off shows every message on its own row."),
+                    ],
+                    "Default app & access" => vec![
+                        link("What works with and without default", "capabilities"),
+                        link("Default SMS app", "smsRole"),
+                        link("Guided setup", "welcome"),
+                        link("Message access", "setup"),
+                        if flag(&self.p["battery"]) {
+                            note("Battery optimization is off for Spam Denied, so texts and alerts arrive while the phone is closed.")
+                        } else {
+                            link("Allow texts while the phone is closed", "battery")
+                        },
+                        link("MMS attachments", "media"),
+                    ],
+                    "Data & diagnostics" => vec![link("Data & history", "data"), link("Diagnostics", "diagnostics")],
+                    "AI" => vec![
+                        json!(["button", "AI responses", ["settingsGroup", "AI responses"], false]),
+                        json!(["button", "Category handling", ["settingsGroup", "Category handling"], false]),
+                        link("Models", "models"),
+                        link("Background & models", "background"),
+                        link("Ask Spam Denied", "ask"),
+                    ],
+                    "AI responses" => vec![
+                        note("Turn AI on for a conversation from that conversation's menu. Spam Denied does not have to be the default SMS app for AI replies."),
+                        self.toggle("manualOverride", "Pause AI in a conversation after I reply manually", false),
+                        self.toggle("aiSensitive", "Skip codes, bank and payment texts", true),
+                        note("On by default, like other messaging apps: the AI does not answer one-time codes or messages about accounts, cards, payments or banking, or texts with 4–8 digit numbers. The reason shows in the conversation. Turn off to let the AI answer them."),
+                        link(&format!("AI replies in a row: {}", limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))), "aiLimit"),
+                    ],
+                    "Category handling" => {
+                        let mut n = vec![note("Which categories the AI may answer automatically in conversations where AI is on. Codes, bank and payment texts follow the skip setting under AI responses.")];
+                        for (i, c) in CATS.iter().enumerate() {
+                            n.push(self.toggle(&format!("aiCat{i}"), &format!("{c}: AI may answer"), i == 0));
+                        }
+                        n
+                    }
+                    _ => return Err("Unknown settings group".into()),
+                };
+                let mut n = n;
+                if matches!(name.as_str(), "Filter" | "Message" | "AI") {
+                    n.insert(0, line(vec![field("q", &format!("Search {name} settings"), "", "single"), button("Search", json!(["settingsSearch", name]))]));
+                    n.push(button(format!("Set up {name} with AI assistant"), json!(["assistantSetup", name])));
+                }
+                self.show(&name, n);
+            }
+            "junkHandling" => self.menu(&json!(["settingsGroup", "Junk handling"]))?,
+            "threadGroup" => {
+                required(&thread, "Open a conversation first")?;
+                let group = s(&a[1]).to_owned();
+                let mut n = vec![];
+                match group.as_str() {
+                    "Filter" => {
+                        let rule = self.sender_rule(&thread)?;
+                        let status = match &rule {
+                            Some((_, k)) if k == "Trust" => "Custom for this thread · always allow",
+                            Some(_) => "Custom for this thread · always block",
+                            None => "Inherited from global · area codes, lists and content filters apply",
+                        };
+                        n.extend([accent("Sender"), note(status)]);
+                        n.push(line(vec![
+                            json!(["button", "Always allow", ["threadRule", "Trust"], matches!(&rule, Some((_, k)) if k == "Trust")]),
+                            json!(["button", "Always block", ["threadRule", "Sender"], matches!(&rule, Some((_, k)) if k == "Sender")]),
+                        ]));
+                        if rule.is_some() {
+                            n.push(button("Reset to global", json!(["threadRule", ""])));
+                        }
+                    }
+                    "Message" => {
+                        let alerts = self.thread_value(&thread, "alerts")?;
+                        let speak = self.thread_value(&thread, "speak")?;
+                        n.extend(self.setting("Notifications", alerts.as_deref(), "category alert settings", &[("On", "on"), ("Off", "off")], "alerts"));
+                        n.extend(self.setting("Read new messages aloud", speak.as_deref(), "off", &[("On", "on"), ("Off", "off")], "speak"));
+                    }
+                    "AI" => {
+                        let cfg = self.call(json!(["agentRead", thread]))?;
+                        let mode = match s(&cfg[0]) { "AUTO_REPLY" => Some("Auto-reply"), "DRAFT_ONLY" => Some("Draft only"), _ => None };
+                        n.extend([
+                            accent("AI for this conversation"),
+                            note(match mode { Some(m) => format!("Custom for this thread · {m}"), None => "Inherited from global · Off".to_owned() }),
+                            button("Change AI mode and goal", json!(["agent", thread])),
+                        ]);
+                        if mode.is_some() {
+                            n.push(button("Reset to global", json!(["threadAiOff"])));
+                        }
+                        let global = limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3));
+                        let limit = self.thread_value(&thread, "aiLimit")?;
+                        n.extend(self.setting("AI replies in a row", limit.as_deref(), &global, &[("1", "1"), ("3", "3"), ("5", "5"), ("10", "10"), ("Unlimited", "0")], "aiLimit"));
+                        let manual = self.thread_value(&thread, "manualOverride")?;
+                        let g = if flag(&self.p["manualOverride"]) { "on" } else { "off" };
+                        n.extend(self.setting("Pause AI after I reply manually", manual.as_deref(), g, &[("On", "on"), ("Off", "off")], "manualOverride"));
+                        let sens = self.thread_value(&thread, "sensitive")?;
+                        let g = if self.p["aiSensitive"] == false { "off" } else { "on" };
+                        n.extend(self.setting("Skip codes, bank and payment texts", sens.as_deref(), g, &[("On", "on"), ("Off", "off")], "sensitive"));
+                    }
+                    _ => return Err("Unknown settings group".into()),
+                }
+                self.show(&format!("{group} for this conversation"), n);
+            }
+            "threadSet" => {
+                required(&thread, "Open a conversation first")?;
+                let key = s(&a[1]);
+                if !THREAD_KEYS.contains(&key) {
+                    return Err("Unknown conversation setting".into());
+                }
+                if s(&a[2]).is_empty() {
+                    self.exec("DELETE FROM thread_settings WHERE phone=? AND key=?", json!([thread, key]))?;
+                } else {
+                    self.exec("INSERT OR REPLACE INTO thread_settings(phone,key,value) VALUES(?,?,?)", json!([thread, key, a[2]]))?;
+                }
+                let group = if matches!(key, "alerts" | "speak") { "Message" } else { "AI" };
+                self.close(1);
+                self.menu(&json!(["threadGroup", group]))?;
+            }
+            "threadRule" => {
+                required(&thread, "Open a conversation first")?;
+                if let Some((id, _)) = self.sender_rule(&thread)? {
+                    self.exec("DELETE FROM rules WHERE id=?", json!([id]))?;
+                }
+                match s(&a[1]) {
+                    "Trust" => self.call(json!(["saveRule", ["Trust", thread, 0], -1]))?,
+                    "Sender" => self.call(json!(["saveRule", ["Sender", thread, 4], -1]))?,
+                    _ => V::Null,
+                };
+                self.close(1);
+                self.menu(&json!(["threadGroup", "Filter"]))?;
+                self.refresh();
+            }
+            "threadAiOff" => {
+                let cfg = self.call(json!(["agentRead", thread]))?;
+                self.call(json!(["agentWrite", thread, "OFF", cfg[1], cfg[2]]))?;
+                self.close(1);
+                self.menu(&json!(["threadGroup", "AI"]))?;
+                self.refresh();
+            }
+            "threadReset" => self.confirm(
+                "Reset to global",
+                "This conversation will use the global settings again: AI off, no sender rule, and global notification, read-aloud and AI limits.",
+                json!(["threadResetConfirmed"]),
+            ),
+            "threadResetConfirmed" => {
+                self.exec("DELETE FROM thread_settings WHERE phone=?", json!([thread]))?;
+                if let Some((id, _)) = self.sender_rule(&thread)? {
+                    self.exec("DELETE FROM rules WHERE id=?", json!([id]))?;
+                }
+                let cfg = self.call(json!(["agentRead", thread]))?;
+                if cfg[0] != "OFF" {
+                    self.call(json!(["agentWrite", thread, "OFF", cfg[1], cfg[2]]))?;
+                }
+                self.close(255);
+                self.toast("This conversation now uses the global settings");
+                self.refresh();
+            }
+            "capabilities" => {
+                let primary = flag(&self.p["primary"]);
+                let mut n = vec![note(if primary {
+                    "Spam Denied is your default SMS app. Everything below is available."
+                } else {
+                    "Spam Denied is not your default SMS app. It still works as a full companion. Rows marked Default only need the SMS role."
+                })];
+                for (feature, both, detail) in [
+                    ("Read and sync texts", true, "History syncs from Android with SMS read access."),
+                    ("Filter into Inbox, Junk and Promotion", true, "Every incoming SMS is classified here."),
+                    ("Alerts and notifications", true, "Spam Denied posts its own alerts."),
+                    ("Rules, area codes and exclusions", true, "Applied to texts and calls."),
+                    ("Send SMS", true, "Uses Android's SMS service with send permission."),
+                    ("AI replies", true, "Per-conversation AI works with send permission."),
+                    ("Call blocking", true, "Uses the call screening role, separate from SMS."),
+                    ("Replace the default app's notifications", true, "Opt-in through notification access when not default."),
+                    ("Keep junk out of the system inbox", false, "Android gives every text to the default app."),
+                    ("Mark texts read in the system inbox", false, "Only the default app may write the system inbox."),
+                    ("Download carrier MMS", false, "Carrier MMS goes to the default app."),
+                ] {
+                    let state = if both { "Works either way" } else if primary { "Default only · active" } else { "Default only" };
+                    n.push(label(feature, 16, "ink"));
+                    n.push(note(format!("{state} · {detail}")));
+                }
+                n.push(note("Not default: the default texting app still receives every SMS too, and Android does not let another app stop that."));
+                n.push(link(if primary { "Change default SMS app" } else { "Make Spam Denied the default (optional)" }, "smsRole"));
+                if !primary {
+                    n.push(link("Replace the default app's notifications", "chats"));
+                }
+                self.show("With and without default", n);
+            }
+            _ => return Err("Unknown settings action".into()),
+        }
+        Ok(())
+    }
+}
+
+/// Where matching settings live, for the setup assistant's "here's where to find it".
+pub(super) fn find_settings(q: &str, scope: &str) -> Vec<String> {
+    let words: Vec<String> = q.to_lowercase().split_whitespace().filter(|w| w.len() > 3).map(String::from).collect();
+    let mut out: Vec<String> = INDEX
+        .iter()
+        .filter(|(t, w, _, _)| {
+            let hay = format!("{t} {w}").to_lowercase();
+            (scope.is_empty() || w.starts_with(scope)) && words.iter().any(|x| hay.contains(x.as_str()))
+        })
+        .map(|(t, w, _, _)| format!("{w} › {}", t.split(" · ").next().unwrap_or(t)))
+        .collect();
+    out.truncate(3);
+    out
+}

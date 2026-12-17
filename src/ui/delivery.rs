@@ -43,15 +43,35 @@ impl Store<'_, '_> {
             json!(["OFF", "", "", 0, 0, "", 0])
         })
     }
+    // A conversation's own setting wins over the global one.
+    fn thread(&mut self, key: &str, name: &str) -> Option<String> {
+        self.query("SELECT value FROM thread_settings WHERE phone=? AND key=?", json!([key, name]))
+            .ok()
+            .and_then(|rows| rows[0][0].as_str().map(String::from))
+    }
+    fn manual_off(&mut self, key: &str, v: &V) -> bool {
+        match self.thread(key, "manualOverride").as_deref() {
+            Some(x) => x == "on",
+            None => v["override"] == true,
+        }
+    }
     fn plan(&mut self, key: &str, id: &V, cfg: &V, v: &V) -> Result<V> {
         if cfg[0] == "OFF" {
             return Ok(V::Null);
         }
+        let limit = match self.thread(key, "aiLimit") {
+            Some(x) => json!(x.parse::<i64>().unwrap_or(3)),
+            None => v["limit"].clone(),
+        };
+        let sensitive = match self.thread(key, "sensitive").as_deref() {
+            Some(x) => json!(x == "on"),
+            None => json!(v["sensitive"] != false),
+        };
         let rows = self.query(LATEST, json!([id, key, key]))?;
         let r = &rows[0];
         handle(
             &json!({"op":"reply_policy","number":key,"body":r[0],"category":r[1],"intent":r[2],"peer":r[3],"protected":r[4]!=0,
-    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":v["limit"]}),
+    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":limit,"aiCats":v["aiCats"],"sensitive":sensitive}),
         )
     }
     fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool) -> Result<V> {
@@ -188,7 +208,7 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
     let r = &v["action"];
     let key = addr(s(&r[1]));
     match s(&r[0]) {
-        "manual" if v["override"] != true => {
+        "manual" if !db.manual_off(&key, v) => {
             db.exec("UPDATE conversations SET generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
             db.exec("DELETE FROM replies WHERE phone=?", json!([key]))?;
         }
@@ -246,8 +266,13 @@ mod tests {
         let mut queue = items(&replies).iter();
         let out = work(&req, &mut |cmd| {
             let query = cmd[0] == "query";
-            calls.push(cmd);
-            Ok(if query {
+            if query && s(&cmd[1]).contains("thread_settings") {
+                return Ok(json!([]));
+            }
+            calls.push(cmd.clone());
+            Ok(if false {
+                json!([])
+            } else if query {
                 queue.next().expect("unexpected query").clone()
             } else {
                 json!(true)

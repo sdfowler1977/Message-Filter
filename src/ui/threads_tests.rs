@@ -9,6 +9,7 @@ struct Phone {
     db: Connection,
     names: V,
     calls: RefCell<Vec<V>>,
+    model: V,
 }
 
 fn value(v: ValueRef) -> V {
@@ -28,7 +29,7 @@ impl Phone {
         for st in items(&schema["statements"]) {
             db.execute_batch(s(st)).unwrap();
         }
-        Phone { db, names: json!({}), calls: RefCell::new(vec![]) }
+        Phone { db, names: json!({}), calls: RefCell::new(vec![]), model: V::Null }
     }
     fn text(&self, sender: &str, body: &str, stamp: i64, source: &str, category: i64) -> i64 {
         self.db
@@ -111,6 +112,18 @@ impl Phone {
                 }
                 "agentRead" | "agentWrite" | "replyNow" => return self.try_background(effect.clone(), json!({})),
                 "aiStatus" => json!(""),
+                "setupModel" if self.model.is_null() => return Err("Queen unavailable".into()),
+                "setupModel" => self.model.clone(),
+                "saveRule" => {
+                    let r = &effect[1];
+                    if num(&effect[2]) >= 0 {
+                        self.exec("UPDATE rules SET category=? WHERE id=?", &json!([r[2], effect[2]]));
+                    } else {
+                        self.exec("INSERT INTO rules(kind,value,category,enabled) VALUES(?,?,?,1)", &json!([r[0], r[1], r[2]]));
+                    }
+                    V::Null
+                }
+                "row" => self.sql("SELECT sender,body,category,stamp,source,reason,seen,archived,id FROM messages WHERE id=?", &json!([effect[1]]))[0].clone(),
                 _ => json!(true),
             })
         };
@@ -174,7 +187,8 @@ fn a_conversation_reads_oldest_to_newest_with_sent_messages_marked() {
     assert_eq!(bubbles[1][3], true, "sent message is outgoing");
     assert_eq!(bubbles[0][3], false);
     assert!(screen.to_string().contains("quickSend"), "reply box is on the conversation screen");
-    assert!(screen.to_string().contains("AI: off"));
+    assert!(screen.to_string().contains("Suggest replies"), "with AI off the composer offers suggestions");
+    assert!(!screen.to_string().contains("AI auto-reply"), "AI settings live in the conversation menu, not the composer");
 }
 
 #[test]
@@ -252,7 +266,7 @@ fn ai_auto_reply_turns_on_without_the_default_sms_role_and_stays_on() {
     phone.background(json!(["manual", ALICE]), json!({"override":false}));
     assert_eq!(phone.background(json!(["agentRead", ALICE]), json!({}))[0], "AUTO_REPLY");
     let screen = phone.main(json!({"thread":ALICE,"source":"SMS"}), json!({}));
-    assert!(screen.to_string().contains("AI auto-reply: on"));
+    assert!(screen.to_string().contains("AI is on"));
     assert!(screen.to_string().contains("Reply now"), "Reply now is offered while AI is on");
     // The optional manual override still switches it off when chosen.
     phone.background(json!(["manual", ALICE]), json!({"override":true}));
@@ -314,25 +328,45 @@ fn screenshots_are_allowed_until_privacy_is_switched_on() {
 #[test]
 fn settings_are_a_few_groups_that_reach_every_screen() {
     let phone = Phone::new();
-    let top = phone.screen(json!(["settings"]), json!({}), json!({}), json!({})).unwrap();
-    let groups = all(&top["effects"], "button");
-    assert_eq!(groups.len(), 6);
+    let prefs = json!({"filters":{}});
+    let top = phone.screen(json!(["settings"]), json!({}), prefs.clone(), json!({})).unwrap();
+    let rows = all(&top["effects"], "button");
+    let groups: Vec<V> = rows.iter().filter(|b| b[2][0] == "settingsGroup").map(|b| b[2].clone()).collect();
+    assert_eq!(groups, vec![json!(["settingsGroup", "Filter"]), json!(["settingsGroup", "Message"]), json!(["settingsGroup", "AI"])]);
+    let group_rows: Vec<&V> = rows.iter().copied().filter(|b| b[2][0] == "settingsGroup").collect();
+    for (row, word) in group_rows.iter().zip(["rules", "Alerts", "AI on"]) {
+        assert!(s(&row[1]).contains(word), "{} has a live status line", row[1]);
+    }
     let mut reached = vec![];
-    for g in groups {
-        let sheet = phone.screen(g[2].clone(), json!({}), json!({"filters":{}}), json!({})).unwrap();
+    let mut todo = groups.clone();
+    let mut seen = vec![];
+    while let Some(g) = todo.pop() {
+        if seen.contains(&g) {
+            continue;
+        }
+        seen.push(g.clone());
+        let sheet = phone.screen(g, json!({}), prefs.clone(), json!({})).unwrap();
         for b in all(&sheet["effects"], "button") {
+            if b[2][0] == "settingsGroup" || b[2][0] == "junkHandling" {
+                todo.push(if b[2][0] == "junkHandling" { json!(["settingsGroup", "Junk handling"]) } else { b[2].clone() });
+            }
             reached.push(b[2][0].clone());
+            if b[2][0] == "nav" {
+                reached.push(b[2][1].clone());
+            }
         }
         for t in all(&sheet["effects"], "switch") {
             reached.push(t[1].clone());
         }
     }
-    for key in ["alerts", "models", "smart", "filterSettings", "areas", "calls", "setup", "smsRole", "data", "diagnostics", "media", "queue", "welcome", "chats", "background", "notification"] {
+    for key in ["alerts", "models", "smart", "filterSettings", "areas", "calls", "setup", "smsRole", "data", "diagnostics", "media", "queue", "welcome", "chats", "background", "notification", "test", "ask", "aiLimit", "capabilities", "Rules", "Stats", "Junk", "Archive"] {
         assert!(reached.contains(&json!(key)), "{key} unreachable from settings");
     }
-    for key in ["privacyScreen", "manualOverride", "attack", "archive", "localJunk"] {
+    for key in ["privacyScreen", "manualOverride", "attack", "archive", "localJunk", "group", "aiCat0", "aiCat4"] {
         assert!(reached.contains(&json!(key)), "{key} switch missing");
     }
+    let found = phone.screen(json!(["settingsSearch"]), json!({}), prefs.clone(), json!({"q":"area"})).unwrap();
+    assert!(all(&found["effects"], "button").iter().any(|b| b[2][0] == "areas"), "settings search finds area codes");
 }
 
 #[test]
@@ -455,7 +489,7 @@ fn the_ai_says_why_it_skips_and_the_reply_limit_is_a_setting() {
     code["body"] = json!("Your verification code is 123456");
     assert!(s(&crate::phone::handle(&code).unwrap()["reason"]).starts_with("Skipped:"));
     let phone = Phone::new();
-    let limit = phone.screen(json!(["settingsGroup", "AI replies"]), json!({}), json!({"aiMaxReplies": 0}), json!({})).unwrap().to_string();
+    let limit = phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({"aiMaxReplies": 0}), json!({})).unwrap().to_string();
     assert!(limit.contains("AI replies in a row: unlimited"), "{limit}");
 }
 
@@ -473,4 +507,143 @@ fn a_blocked_area_code_spares_contacts_but_blocks_strangers() {
     let call = |known: bool| policy(known)["action"].clone();
     assert_eq!(call(false), "Reject");
     assert_eq!(call(true), "Ring");
+}
+
+#[test]
+fn conversation_settings_show_inherited_or_custom_and_reset_to_global() {
+    let phone = Phone::new();
+    let state = json!({"thread": ALICE, "source": "SMS"});
+    let prefs = json!({"aiMaxReplies": 5});
+    let top = phone.screen(json!(["settings"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
+    assert!(top.contains("override the global settings"), "{top}");
+    assert_eq!(top.matches("Inherited from global").count(), 3, "{top}");
+    let ai = phone.screen(json!(["threadGroup", "AI"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
+    assert!(ai.contains("Inherited from global · 5"), "the global limit shows through: {ai}");
+    phone.screen(json!(["threadSet", "aiLimit", "0"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    let ai = phone.screen(json!(["threadGroup", "AI"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
+    assert!(ai.contains("Custom for this thread · Unlimited") && ai.contains("Reset to global"), "{ai}");
+    phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
+    let policy = phone.background(json!(["replyNow", ALICE]), json!({"limit": 3}));
+    assert_eq!(policy["queued"], false, "no incoming text yet");
+    phone.screen(json!(["threadRule", "Sender"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "saveRule" && c[1][0] == "Sender" && c[1][1] == ALICE));
+    phone.screen(json!(["threadResetConfirmed"]), state.clone(), prefs.clone(), json!({})).unwrap();
+    assert!(phone.sql("SELECT 1 FROM thread_settings", &json!([])).as_array().unwrap().is_empty());
+    assert_eq!(phone.background(json!(["agentRead", ALICE]), json!({}))[0], "OFF");
+}
+
+#[test]
+fn a_conversation_limit_overrides_the_global_reply_limit() {
+    let phone = Phone::new();
+    phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
+    phone.exec("UPDATE conversations SET streak=3 WHERE phone=?", &json!([ALICE]));
+    phone.text(ALICE, "Lunch tomorrow?", 5000, "SMS", 0);
+    let paused = phone.background(json!(["replyNow", ALICE]), json!({"limit": 3}));
+    assert!(s(&paused["reason"]).starts_with("Paused: 3"), "{paused}");
+    phone.exec("INSERT INTO thread_settings VALUES(?,?,?)", &json!([ALICE, "aiLimit", "0"]));
+    let queued = phone.background(json!(["replyNow", ALICE]), json!({"limit": 3}));
+    assert_eq!(queued["queued"], true, "{queued}");
+}
+
+#[test]
+fn ai_answers_other_categories_only_when_category_handling_allows() {
+    let v = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"+17025550101","category":4,"intent":"PITCH","latest":true,"now":1,"body":"Great deal on solar panels today","streak":0});
+    let off = crate::phone::handle(&v).unwrap();
+    assert!(s(&off["reason"]).contains("Category handling"), "{off}");
+    let mut on = v.clone();
+    on["aiCats"] = json!([true, false, false, false, true]);
+    assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], true, "Junk engagement once switched on");
+    on["body"] = json!("Your bank verification code is 123456");
+    assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], false, "codes and bank texts are never answered");
+}
+
+#[test]
+fn tapping_a_bubble_selects_it_and_details_are_a_header_action() {
+    let phone = Phone::new();
+    let id = phone.text(ALICE, "Copy me", 1000, "SMS", 0);
+    let state = json!({"thread": ALICE, "source": "SMS"});
+    let view = phone.main(state.clone(), json!({}));
+    let bubble = all(&view, "bubble")[0].clone();
+    assert_eq!(bubble[5], json!(["select", id]), "a tap selects, it never opens a popup");
+    let picked = phone.screen(bubble[5].clone(), state.clone(), json!({}), json!({})).unwrap();
+    let sel = picked["state"].clone();
+    assert_eq!(sel["selected"], id);
+    let view = phone.main(sel.clone(), json!({}));
+    assert_eq!(view[1][1], "1 selected");
+    let icons: Vec<V> = items(&view[1][2]).iter().map(|i| i[2][0].clone()).collect();
+    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("speak"), json!("view")]);
+    phone.screen(json!(["copyMessage", id]), sel.clone(), json!({}), json!({})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "copy" && c[1] == "Copy me"));
+    let back = phone.screen(json!(["back"]), sel, json!({}), json!({})).unwrap();
+    assert_eq!(back["state"]["selected"], "", "back clears the selection first");
+    assert_eq!(back["state"]["thread"], ALICE);
+}
+
+fn effects_text(v: &V) -> String {
+    v.to_string()
+}
+
+#[test]
+fn search_from_the_main_list_covers_junk_and_a_folder_search_stays_in_the_folder() {
+    let phone = Phone::new();
+    phone.text("+17025550101", "Pizza tonight?", 10, "SMS", 0);
+    phone.text("+17025550177", "Cheap pizza deals", 20, "SMS", 4);
+    let all = effects_text(&phone.main(json!({"page":"Inbox","search":"pizza"}), json!({})));
+    assert!(all.contains("Pizza tonight") && all.contains("Cheap pizza"), "{all}");
+    let junk = effects_text(&phone.main(json!({"page":"Junk","search":"pizza"}), json!({})));
+    assert!(junk.contains("Cheap pizza") && !junk.contains("Pizza tonight"), "{junk}");
+    let hint = |state: V| effects_text(&phone.screen(json!(["search"]), state, json!({}), json!({})).unwrap());
+    assert!(hint(json!({"page":"Inbox"})).contains("Search all messages"));
+    assert!(hint(json!({"page":"Junk"})).contains("Search Junk"));
+    assert!(hint(json!({"thread":"+17025550101"})).contains("Search this conversation"));
+}
+
+#[test]
+fn settings_search_inside_a_section_only_finds_that_section() {
+    let phone = Phone::new();
+    let top = effects_text(&phone.screen(json!(["settingsSearch", ""]), json!({}), json!({}), json!({"q":"alerts"})).unwrap());
+    let ai = effects_text(&phone.screen(json!(["settingsSearch", "AI"]), json!({}), json!({}), json!({"q":"alerts"})).unwrap());
+    assert!(!top.contains("No setting matches"), "{top}");
+    assert!(ai.contains("No setting matches"), "{ai}");
+}
+
+#[test]
+fn the_sensitive_skip_is_on_by_default_and_can_be_turned_off() {
+    let base = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"+17025550101","category":0,"latest":true,"now":1,"body":"Your code is 123456","streak":0});
+    assert!(s(&crate::phone::handle(&base).unwrap()["reason"]).starts_with("Skipped:"));
+    let mut off = base.clone();
+    off["sensitive"] = json!(false);
+    assert_eq!(crate::phone::handle(&off).unwrap()["allowed"], true);
+    let phone = Phone::new();
+    let page = effects_text(&phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({}), json!({})).unwrap());
+    assert!(page.contains("Skip codes, bank and payment texts") && page.contains("Pause AI in a conversation after I reply manually"), "{page}");
+}
+
+#[test]
+fn the_setup_assistant_previews_applies_and_undoes_validated_actions() {
+    let mut phone = Phone::new();
+    phone.model = json!("Sure: {\"actions\":[{\"area\":\"702\",\"mode\":\"block\"},{\"key\":\"aiSensitive\",\"value\":false},{\"key\":\"rm -rf\",\"value\":true}],\"unmapped\":[],\"summary\":\"Block 702 strangers\"}");
+    let plan = phone.screen(json!(["assistantRun", "", "block all 702 numbers except contacts"]), json!({}), json!({}), json!({})).unwrap();
+    let text = effects_text(&plan);
+    assert!(text.contains("Area code 702: not listed → Block"), "{text}");
+    assert!(text.contains("Skip codes, bank and payment texts: On → Off"), "{text}");
+    assert!(text.contains("Skipped: rm -rf is not a setting"), "{text}");
+    assert!(text.contains("Apply 2 changes"), "{text}");
+    let applied = phone.screen(json!(["assistantApply", [{"area":"702","category":4},{"key":"aiSensitive","value":false}]]), json!({}), json!({}), json!({})).unwrap();
+    assert!(effects_text(&applied).contains("Applied 2 changes"));
+    assert_eq!(phone.sql("SELECT category FROM rules WHERE kind='Area' AND value='702'", &json!([])), json!([[4]]));
+    let undo = phone.calls.borrow().iter().rev().find(|c| c[0] == "save" && c[1].get("setupUndo").is_some()).cloned().unwrap()[1]["setupUndo"].clone();
+    phone.screen(json!(["assistantUndo"]), json!({}), json!({"setupUndo":undo,"aiSensitive":false}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT count(*) FROM rules WHERE kind='Area' AND value='702'", &json!([])), json!([[0]]));
+    let restored = phone.calls.borrow().iter().rev().find(|c| c[0] == "save" && c[1].get("aiSensitive").is_some()).cloned().unwrap();
+    assert_eq!(restored[1]["aiSensitive"], true);
+}
+
+#[test]
+fn the_setup_assistant_falls_back_offline_and_says_where_unmapped_settings_live() {
+    let phone = Phone::new();
+    let text = effects_text(&phone.screen(json!(["assistantRun", "", "block 702"]), json!({}), json!({}), json!({})).unwrap());
+    assert!(text.contains("Area code 702") && text.contains("offline"), "{text}");
+    let text = effects_text(&phone.screen(json!(["assistantRun", "", "make the bubbles purple"]), json!({}), json!({}), json!({})).unwrap());
+    assert!(text.contains("can't set") && !text.contains("Apply"), "{text}");
 }

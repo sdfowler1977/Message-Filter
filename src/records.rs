@@ -38,6 +38,7 @@ pub(super) fn schema(v: &V) -> V {
     }
     sql.extend([
     "CREATE TABLE IF NOT EXISTS delivery(id INTEGER PRIMARY KEY,deadline INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS thread_settings(phone TEXT,key TEXT,value TEXT,PRIMARY KEY(phone,key)) WITHOUT ROWID",
     "CREATE TABLE IF NOT EXISTS conversations(phone TEXT PRIMARY KEY,ai_takeover_mode TEXT DEFAULT 'OFF',ai_persona_prompt TEXT DEFAULT '',route TEXT DEFAULT '',streak INTEGER DEFAULT 0,last_auto INTEGER DEFAULT 0,draft TEXT DEFAULT '',generation INTEGER DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS replies(phone TEXT PRIMARY KEY,id INTEGER,due INTEGER,generation INTEGER,response TEXT DEFAULT '')",
     "CREATE TABLE IF NOT EXISTS feeds(url TEXT PRIMARY KEY,updated INTEGER DEFAULT 0,n INTEGER DEFAULT 0,status TEXT DEFAULT '')",

@@ -21,7 +21,7 @@ public final class DispatchJob extends JobService {
     private native String dispatch(String input);
     Object run(JSONArray action)throws Exception{
       JSONObject packet=j("action",action,"primary",Delivery.primary(c),"hold",p.getBoolean("localJunk",true),
-          "strict",on("strictArea"),"override",on("manualOverride"),"limit",p.getInt("aiMaxReplies",3),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
+          "strict",on("strictArea"),"override",on("manualOverride"),"sensitive",p.getBoolean("aiSensitive",true),"limit",p.getInt("aiMaxReplies",3),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
           "now",System.currentTimeMillis(),"jitter",ThreadLocalRandom.current().nextInt(10001));
       JSONObject result=new JSONObject("{\"data\":"+dispatch(packet.toString())+"}");
       Object data=result.get("data");

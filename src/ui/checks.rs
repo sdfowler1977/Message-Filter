@@ -25,12 +25,18 @@ fn navigation_and_storage_queries_follow_the_screen() {
         json!([[[0]], []]),
     );
     let root = &view["view"]["effects"];
-    for key in ["Inbox", "Junk", "Stats", "Rules"] {
+    for key in ["Inbox", "Junk"] {
         let act = button_action(root, key).unwrap();
         let next = ui(act, json!({}), json!({}), json!([]));
         assert_eq!(next["view"]["state"]["page"], key);
     }
-    assert_eq!(button_action(root, "New message").unwrap(), json!(["compose"]));
+    assert_eq!(button_action(root, "Start chat").unwrap(), json!(["compose"]));
+    for key in ["Stats", "Rules"] {
+        let filter = event(json!(["settingsGroup", "Filter"]));
+        let act = button_action(&filter, if key == "Stats" { "Filter stats" } else { key }).unwrap();
+        let next = ui(act, json!({}), json!({}), json!([]));
+        assert_eq!(next["view"]["state"]["page"], key);
+    }
     let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[[0]],[]]});
     let v = preview(&q).unwrap();
     assert_eq!(v["calls"][0], json!(["contactSearch", "a' OR 1=1"]));
@@ -41,10 +47,8 @@ fn navigation_and_storage_queries_follow_the_screen() {
 }
 #[test]
 fn per_screen_routes_are_wired() {
-    let groups = event(json!(["settings"]));
     let mut settings = vec![];
-    for name in ["Notifications", "AI replies", "Spam filtering", "Privacy", "Setup & access", "Data & diagnostics"] {
-        assert!(groups.to_string().contains(name));
+    for name in ["Filter", "Message", "AI", "Notifications", "AI responses", "Junk handling", "Privacy", "Default app & access", "Data & diagnostics"] {
         settings.push(event(json!(["settingsGroup", name])));
     }
     let settings = json!(settings);

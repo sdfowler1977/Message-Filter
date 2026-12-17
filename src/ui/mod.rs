@@ -10,6 +10,8 @@ mod checks;
 mod threads_tests;
 mod history;
 mod inbox;
+mod menu;
+mod setup;
 #[cfg(target_os = "android")]
 mod jni;
 mod phone;
@@ -172,8 +174,9 @@ impl Ui<'_> {
                 self.call(json!(["reschedule"]))?;
             }
             "set" => self.set(s(&a[1]), a[2].clone()),
+            "assistantSetup" | "assistantPlan" | "assistantRun" | "assistantApply" | "assistantUndo" => self.setup_assistant(a)?,
             "main" | "back" | "nav" | "page" | "search" | "searchSubmit" | "thread" | "group"
-            | "filter" | "filters" | "source" | "menu" | "view" | "correct" | "learn" | "more" | "quickSend" | "replyNow"
+            | "filter" | "filters" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "replyNow"
             | "archive" | "mark" | "release" | "open" | "compose" | "findContact" | "openTo" | "reviewSms" | "send"
             | "suggest" => self.inbox(a)?,
             "areas" | "area" | "historyAreas" | "areaSave" | "areaPreview" | "enable" | "edit"
@@ -188,6 +191,8 @@ impl Ui<'_> {
             | "feedLoad" | "feedRemove" | "lookup" | "lookupRun" | "agent" | "agentSave"
             | "suggest_replies" | "replyRemote" | "media" | "screenRole" | "contacts"
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
+            "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
+            | "threadRule" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,
         }
         Ok(())

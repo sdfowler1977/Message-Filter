@@ -5,13 +5,18 @@ const PAGE: i64 = 60;
 
 fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
     let page = s(&nav["page"]);
-    let mut sql = format!(
-        " FROM messages WHERE archived={}",
-        u8::from(page == "Archive")
-    );
+    let search = s(&nav["search"]);
+    // Search from the top level covers every folder and category, like mail apps.
+    let everywhere = !search.is_empty() && matches!(page, "" | "Inbox") && s(&nav["filter"]).is_empty();
+    let mut sql = if everywhere {
+        " FROM messages WHERE 1".to_owned()
+    } else {
+        format!(" FROM messages WHERE archived={}", u8::from(page == "Archive"))
+    };
     sql.push_str(" AND id NOT IN (SELECT id FROM delivery)");
     let mut args = vec![];
     match page {
+        _ if everywhere => (),
         "Junk" => sql.push_str(" AND category=4"),
         "Archive" => (),
         _ => sql.push_str(" AND category!=4"),
@@ -27,7 +32,6 @@ fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
     } else if let Some(i) = CATS.iter().position(|t| t == &f) {
         sql.push_str(&format!(" AND category={i}"));
     }
-    let search = s(&nav["search"]);
     if !search.is_empty() {
         sql.push_str(" AND (instr(lower(sender),lower(?))>0 OR instr(lower(body),lower(?))>0 OR sender IN (SELECT value FROM json_each(?)))");
         args.extend([search.to_string(), search.to_string(), named.to_string()]);
@@ -56,18 +60,15 @@ impl Ui<'_> {
         let f = s(&self.nav["filter"]).to_string();
         let search = s(&self.nav["search"]).to_string();
         let group = self.p["group"] != false;
-        let mut n = vec![line(vec![
-            if f.is_empty() {
-                link("Filters", "filters")
-            } else {
-                primary(&f, json!(["filters"]))
-            },
-            if search.is_empty() {
-                link("Search", "search")
-            } else {
-                primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"]))
-            },
-        ])];
+        let mut chips = vec![if f.is_empty() {
+            link("Filters", "filters")
+        } else {
+            primary(&f, json!(["filters"]))
+        }];
+        if !search.is_empty() {
+            chips.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
+        }
+        let mut n = vec![line(chips)];
         let named = if search.is_empty() {
             json!([])
         } else {
@@ -164,19 +165,22 @@ impl Ui<'_> {
     fn conversation(&mut self) -> Result<Nodes> {
         let who = s(&self.nav["thread"]).to_string();
         let src = thread_source(&self.nav["source"]).to_string();
+        let found = s(&self.nav["threadSearch"]).to_owned();
         let base = format!(
-            " FROM messages WHERE sender=? AND ({SOURCE})=? AND archived={} AND id NOT IN (SELECT id FROM delivery)",
-            u8::from(self.nav["page"] == "Archive")
+            " FROM messages WHERE sender=? AND ({SOURCE})=? AND instr(lower(body),lower(?))>0 AND id NOT IN (SELECT id FROM delivery)"
         );
-        let total = num(&self.query(&format!("SELECT count(*){base}"), json!([who, src]))?[0][0]);
+        let total = num(&self.query(&format!("SELECT count(*){base}"), json!([who, src, found]))?[0][0]);
         let limit = num(&self.nav["threadLimit"]).max(PAGE);
         let mut rows = items(&self.query(
             &format!("SELECT {COLUMNS}{base} ORDER BY stamp DESC,id DESC LIMIT {limit}"),
-            json!([who, src]),
+            json!([who, src, found]),
         )?)
         .to_vec();
         rows.reverse();
         let mut n = vec![];
+        if !found.is_empty() {
+            n.push(line(vec![primary(format!("Clear \u{201c}{found}\u{201d} · {total} found"), json!(["search"]))]));
+        }
         if total > limit {
             n.push(json!(["more", ["more"], "top"]));
         }
@@ -195,7 +199,8 @@ impl Ui<'_> {
             } else {
                 ""
             };
-            n.push(json!(["bubble", m[1], m[3], out, m[2], ["view", m[8]], status]));
+            let chosen = self.nav["selected"] == m[8];
+            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen]));
         }
         if rows.is_empty() {
             n.push(note("No messages in this conversation yet"));
@@ -262,25 +267,33 @@ impl Ui<'_> {
         } else {
             page.clone()
         };
-        let header = json!([
-            "header",
-            heading,
-            [
-                if thread.is_empty() {
-                    json!(["actions", "Menu", ["menu"]])
-                } else {
-                    json!(["back", "Back", ["back"]])
-                },
-                ["message", "New message", ["compose"]],
-                ["settings", "Settings", ["settings"]]
-            ]
-        ]);
+        let selected = self.nav["selected"].clone();
+        let header = if !thread.is_empty() && !selected.is_null() && selected != "" {
+            json!([
+                "header",
+                "1 selected",
+                [
+                    ["back", "Clear selection", ["select", ""]],
+                    ["copy", "Copy", ["copyMessage", selected]],
+                    ["speak", "Read aloud", ["speak", selected]],
+                    ["info", "Details", ["view", selected]]
+                ]
+            ])
+        } else if !thread.is_empty() || !matches!(page.as_str(), "" | "Inbox" | "Junk") {
+            if thread.is_empty() {
+                json!(["header", heading, [["back", "Back", ["back"]], ["search", format!("Search {heading}"), ["search"]], ["actions", "Settings", ["settings"]]]])
+            } else {
+                json!(["header", heading, [["back", "Back", ["back"]], ["search", "Search this conversation", ["search"]], ["actions", "Conversation settings", ["settings"]]]])
+            }
+        } else {
+            json!(["header", heading, [["actions", "Settings", ["settings"]], ["search", "Search", ["search"]]]])
+        };
         let body = match page.as_str() {
             "Rules" => self.rules()?,
             "Stats" => self.stats()?,
             _ => self.messages()?,
         };
-        let tabs = ["Inbox", "Junk", "Stats", "Rules"].map(|key| {
+        let tabs = ["Inbox", "Junk"].map(|key| {
             json!([
                 "tab",
                 key,
@@ -292,29 +305,21 @@ impl Ui<'_> {
         let bottom = if sms_thread {
             let cfg = self.call(json!(["agentRead", thread]))?;
             let on = cfg[0] != "OFF";
-            let ai = match s(&cfg[0]) {
-                "AUTO_REPLY" => "AI auto-reply: on",
-                "DRAFT_ONLY" => "AI drafts: on",
-                _ => "AI: off",
-            };
             let status = if on { self.call(json!(["aiStatus", thread]))? } else { json!("") };
+            let actions = if on {
+                line(vec![
+                    note(if s(&status).is_empty() { "AI is on".to_owned() } else { format!("AI  ·  {}", s(&status)) }),
+                    button(if s(&status).contains("Failed") { "Retry" } else { "Reply now" }, json!(["replyNow", thread])),
+                ])
+            } else {
+                line(vec![button("Suggest replies", task(json!(["suggest_replies", thread])))])
+            };
             json!([
                 "stack",
                 [
                     output(),
-                    if s(&status).is_empty() { json!(["row", []]) } else { note(format!("AI  ·  {}", s(&status))) },
-                    line(vec![
-                        button(ai, json!(["agent", thread])),
-                        if on {
-                            button(if s(&status).contains("Failed") { "Retry" } else { "Reply now" }, json!(["replyNow", thread]))
-                        } else {
-                            button("Suggest", task(json!(["suggest_replies", thread])))
-                        },
-                    ]),
-                    line(vec![
-                        field("body", "Text message", "", "text"),
-                        primary("Send", json!(["quickSend", thread])),
-                    ])
+                    actions,
+                    ["composer", "body", "Text message", ["quickSend", thread], ["listen"]]
                 ]
             ])
         } else if num(&self.p["waiting"]) > 0 {
@@ -323,12 +328,9 @@ impl Ui<'_> {
                 link("Test", "test"),
             ])
         } else {
-            line(vec![
-                primary("New message", json!(["compose"])),
-                link("Ask about filtering", "ask"),
-            ])
+            line(vec![primary("Start chat", json!(["compose"]))])
         };
-        let tabs = if thread.is_empty() { json!(["row", tabs]) } else { json!(["row", []]) };
+        let tabs = if thread.is_empty() && matches!(page.as_str(), "" | "Inbox" | "Junk") { json!(["row", tabs]) } else { json!(["row", []]) };
         self.out
             .push(json!(["screen", header, body, tabs, bottom]));
         Ok(())
@@ -354,13 +356,7 @@ impl Ui<'_> {
                 json!(["open", source, m[0]]),
             ),
             button("Correct category", json!(["correct", id])),
-            line(vec![
-                button("Trust", task(json!(["preview", ["Trust", m[0], 0], -1]))),
-                button(
-                    "Block sender",
-                    task(json!(["preview", ["Sender", m[0], 4], -1])),
-                ),
-            ]),
+            note("Allow or block this sender from the conversation's menu."),
             button("Suggest rule", json!(["suggest", m])),
             button("Ask about this message", json!(["ask", m])),
         ];
@@ -405,28 +401,11 @@ impl Ui<'_> {
         let key = s(&a[0]);
         match key {
             "main" => return self.main_view(),
-            "menu" => self.show(
-                "Workspace",
-                vec![
-                    button("Inbox", json!(["nav", "Inbox"])),
-                    button("Junk", json!(["nav", "Junk"])),
-                    button("Archive", json!(["nav", "Archive"])),
-                    button("Stats", json!(["nav", "Stats"])),
-                    button("Rules", json!(["nav", "Rules"])),
-                    link("Data", "data"),
-                    link("Models", "models"),
-                    link("Diagnostics", "diagnostics"),
-                    link("Setup", "setup"),
-                    link("New SMS", "compose"),
-                    link("Default SMS app", "smsRole"),
-                    link("Delivery queue", "queue"),
-                    link("Call screening & spam lists", "calls"),
-                    link("MMS & attachments", "media"),
-                ],
-            ),
             "back" => {
                 self.close(255);
-                if !s(&self.nav["thread"]).is_empty() {
+                if !self.nav["selected"].is_null() && self.nav["selected"] != "" {
+                    self.nav["selected"] = json!("");
+                } else if !s(&self.nav["thread"]).is_empty() {
                     self.nav["thread"] = json!("");
                     self.nav["source"] = json!("");
                 } else if !s(&self.nav["search"]).is_empty() {
@@ -448,13 +427,46 @@ impl Ui<'_> {
                 self.nav = json!({"page":s(&a[1])});
                 self.refresh();
             }
-            "search" if s(&self.nav["search"]).is_empty() => self.show(
+            "search" if !s(&self.nav["thread"]).is_empty() && s(&self.nav["threadSearch"]).is_empty() => self.show(
                 "Search",
                 vec![
-                    field("q", "Name, number or message text", "", "text"),
-                    primary("Search", json!(["searchSubmit"])),
+                    field("q", "Search this conversation", "", "text"),
+                    primary("Search", json!(["threadSearch"])),
                 ],
             ),
+            "search" if !s(&self.nav["thread"]).is_empty() => {
+                self.nav["threadSearch"] = json!("");
+                self.refresh();
+            }
+            "threadSearch" => {
+                self.nav["threadSearch"] = json!(s(&self.fields["q"]).trim());
+                self.nav["threadLimit"] = json!(0);
+                self.close(1);
+                self.refresh();
+            }
+            "search" if s(&self.nav["search"]).is_empty() => {
+                let page = s(&self.nav["page"]);
+                let filter = s(&self.nav["filter"]);
+                let hint = if !filter.is_empty() {
+                    format!("Search {filter}")
+                } else if matches!(page, "Junk" | "Archive") {
+                    format!("Search {page}")
+                } else {
+                    "Search all messages".to_owned()
+                };
+                self.show(
+                    "Search",
+                    vec![
+                        field("q", &hint, "", "text"),
+                        note(if hint == "Search all messages" {
+                            "Covers every folder and category, including Junk and Archive."
+                        } else {
+                            "Covers only this folder. Search from the main list to cover everything."
+                        }),
+                        primary("Search", json!(["searchSubmit"])),
+                    ],
+                );
+            }
             "page" | "thread" | "group" | "search" | "searchSubmit" | "filter" | "source" | "more" => {
                 match key {
                     "page" => (),
@@ -463,6 +475,8 @@ impl Ui<'_> {
                         self.nav[k] = json!(num(&self.nav[k]).max(PAGE) + PAGE);
                     }
                     "thread" => {
+                        self.nav["threadSearch"] = json!("");
+                        self.nav["selected"] = json!("");
                         self.nav["thread"] = a[1].clone();
                         self.nav["source"] = a[2].clone();
                         self.nav["threadLimit"] = json!(0);
@@ -644,6 +658,22 @@ impl Ui<'_> {
                 self.close(255);
                 self.nav["search"] = json!("");
                 self.inbox(&json!(["thread", crate::phone::addr(&raw), "SMS"]))?;
+            }
+            "select" => {
+                self.nav["selected"] = if self.nav["selected"] == a[1] { json!("") } else { a[1].clone() };
+                self.refresh();
+            }
+            "copyMessage" | "speak" => {
+                let m = self.call(json!(["row", a[1]]))?;
+                self.call(json!([if key == "speak" { "speak" } else { "copy" }, m[1]]))?;
+                if key == "copyMessage" {
+                    self.toast("Copied");
+                }
+                self.nav["selected"] = json!("");
+                self.refresh();
+            }
+            "listen" => {
+                self.call(json!(["listen"]))?;
             }
             "replyNow" => {
                 let done = self.call(json!(["replyNow", a[1]]))?;

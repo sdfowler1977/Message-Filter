@@ -30,19 +30,23 @@ fn skip(v: &V) -> Option<&'static str> {
     {
         return Some("short codes and business senders are not answered");
     }
-    if ["intent", "peer"].iter().any(|k| matches!(s(&v[*k]), "SCAM" | "ALERT" | "PITCH")) {
+    let cat = v["category"].as_u64().unwrap_or(0) as usize;
+    // Category handling: General is answered by default; other categories only when switched on.
+    let chosen = v["aiCats"][cat].as_bool().unwrap_or(cat == 0);
+    if !chosen {
+        return Some("AI is not set to answer this category (AI settings › Category handling)");
+    }
+    let engage = cat != 0 && v["aiCats"][cat] == true;
+    if !engage && ["intent", "peer"].iter().any(|k| matches!(s(&v[*k]), "SCAM" | "ALERT" | "PITCH")) {
         return Some("the text looks like a scam, alert or sales pitch");
     }
     if v["protected"] == true {
         return Some("it looks like a security code, bank or service notice");
     }
-    if v["category"] != 0 {
-        return Some("only General texts are answered automatically");
-    }
     if s(&v["body"]).trim().is_empty() {
         return Some("the text is empty");
     }
-    if sensitive(s(&v["body"])) {
+    if v["sensitive"] != false && sensitive(s(&v["body"])) {
         return Some("the text mentions codes, accounts, payments or opt-out words");
     }
     if v["latest"] != true {

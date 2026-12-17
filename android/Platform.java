@@ -235,6 +235,7 @@ final class Platform {
       case "check":
         try{return Models.check(c,r.getBoolean(1));}catch(Exception e){return Models.describe(e);}
       case "local":return Models.local(c,r.getString(1));
+      case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)));
       case "remote":{
         String id=r.getString(1),model=r.getString(2);
         synchronized(Models.connections){
