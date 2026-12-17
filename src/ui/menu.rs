@@ -20,7 +20,7 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Delivery queue", "Filter", "queue", ""),
     ("Test a message", "Filter", "test", ""),
     ("Ask about filtering", "Filter", "ask", ""),
-    ("Alert categories · junk and promotion notifications", "Message › Notifications", "alerts", ""),
+    ("Alert categories · which categories notify, junk and promotion notifications", "Message › Notifications", "alerts", ""),
     ("Notification permission & channels", "Message › Notifications", "notification", ""),
     ("Chat apps & duplicate alerts", "Message › Notifications", "chats", ""),
     ("Screenshots and screen recording", "Message › Privacy", "settingsGroup", "Privacy"),
@@ -38,6 +38,7 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Optional rule: skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
     ("Instructions for AI replies · how the AI replies, rules", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI setup assistant", "AI", "assistantSetup", ""),
+    ("Optional: hide numbers, links and emails from AI models on other computers · privacy mask", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
     ("Models · Queen, on-device, providers", "AI", "models", ""),
@@ -55,6 +56,9 @@ fn entry(title: &str, act: &str, arg: &str) -> V {
 }
 fn row(title: &str, status: String, act: V) -> V {
     json!(["button", format!("{title}\n{status}"), act, false])
+}
+fn count(n: i64, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 fn on_off(v: &str) -> &'static str {
     if v == "on" { "On" } else { "Off" }
@@ -86,7 +90,7 @@ impl Ui<'_> {
     fn global_status(&mut self) -> Result<(String, String, String)> {
         let rules = self.query("SELECT count(*),coalesce(sum(kind='Area'),0) FROM rules WHERE enabled=1", json!([]))?;
         let held = if self.p["localJunk"] != false && flag(&self.p["primary"]) { "junk held privately" } else { "junk sorted into Junk" };
-        let filter = format!("{} rules · {} area codes · {held}", num(&rules[0][0]), num(&rules[0][1]));
+        let filter = format!("{} · {} · {held}", count(num(&rules[0][0]), "rule"), count(num(&rules[0][1]), "area code"));
         let alerts = (0..5).filter(|i| self.p[format!("alert{i}")].as_bool().unwrap_or(*i != 1 && *i != 4)).count();
         let message = format!(
             "Alerts for {alerts} of 5 categories · {}",
@@ -95,8 +99,8 @@ impl Ui<'_> {
         let ai_on = self.query("SELECT count(*) FROM conversations WHERE ai_takeover_mode!='OFF'", json!([]))?;
         let model = if s(&self.p["connection"]).is_empty() { "on-device model".to_owned() } else { s(&self.p["connection"]).to_owned() };
         let ai = format!(
-            "AI on in {} conversations · {model} · {} in a row",
-            num(&ai_on[0][0]),
+            "AI on in {} · {model} · {} in a row",
+            count(num(&ai_on[0][0]), "conversation"),
             limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))
         );
         Ok((filter, message, ai))
@@ -170,7 +174,7 @@ impl Ui<'_> {
                 let scope = s(&a[1]).to_owned();
                 let q = s(&self.fields["q"]).trim().to_lowercase();
                 required(&q, "Type what you are looking for")?;
-                let words: Vec<&str> = q.split_whitespace().collect();
+                let words: Vec<&str> = q.split_whitespace().map(|w| if w.len() > 3 { w.trim_end_matches('s') } else { w }).collect();
                 let n: Nodes = INDEX
                     .iter()
                     .filter(|(t, w, _, _)| {
@@ -182,7 +186,7 @@ impl Ui<'_> {
                         b
                     })
                     .collect();
-                let n = if n.is_empty() { vec![note("No setting matches. Try another word.")] } else { n };
+                let n = if n.is_empty() { vec![note(if scope.is_empty() { "No setting matches. Try another word.".to_owned() } else { format!("No {scope} setting matches. Search from the top of Settings to look everywhere.") })] } else { n };
                 self.show("Search results", n);
             }
             "settingsGroup" => {

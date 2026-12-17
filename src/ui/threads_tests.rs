@@ -608,7 +608,7 @@ fn settings_search_inside_a_section_only_finds_that_section() {
     let top = effects_text(&phone.screen(json!(["settingsSearch", ""]), json!({}), json!({}), json!({"q":"alerts"})).unwrap());
     let ai = effects_text(&phone.screen(json!(["settingsSearch", "AI"]), json!({}), json!({}), json!({"q":"alerts"})).unwrap());
     assert!(!top.contains("No setting matches"), "{top}");
-    assert!(ai.contains("No setting matches"), "{ai}");
+    assert!(ai.contains("No AI setting matches"), "{ai}");
 }
 
 #[test]
