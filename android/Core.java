@@ -325,6 +325,11 @@ class Core {
       throw failure;
     }
     if (id < 0) return;
+    // Automations see every stored message; held texts run after their review in "finish".
+    if(!(sms && notify)){
+      final long stored=id;
+      DispatchJob.sms.execute(()->{try{DispatchJob.change(c,a("engine",stored));refresh(c);}catch(Exception e){error(c,e);}});
+    }
     if(sms && notify){
       if(wait){DispatchJob.schedule(c);Smart.drain(c);}
       else DispatchJob.finishMessage(c,id);

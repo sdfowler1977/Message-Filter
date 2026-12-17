@@ -249,6 +249,14 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
         "finish" => {
             db.exec("UPDATE decisions SET pending=0 WHERE message_id=? AND EXISTS(SELECT 1 FROM delivery WHERE id=?)",json!([r[1],r[1]]))?;
             db.finish(&r[1], v)?;
+            // The app always sends its automation settings; an automation problem never
+            // blocks delivery and is journaled instead.
+            if v["engine"].is_object() {
+                let mut rt = crate::engine::store::Rt { host: &mut *db.0, prefs: v["engine"].clone(), now: v["now"].as_i64().unwrap_or(0), zone: v["zone"].as_i64().unwrap_or(0), seed: v["jitter"].as_u64().unwrap_or(1) };
+                if let Err(e) = rt.on_message(r[1].as_i64().unwrap_or(-1)) {
+                    let _ = rt.journal("", "", "failed", &e);
+                }
+            }
         }
         "step" => return db.step(&r[1], v, &r[2]),
         "engine" | "engineTimers" | "engineProposal" | "engineCommand" => {

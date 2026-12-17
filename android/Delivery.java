@@ -49,13 +49,15 @@ public final class Delivery extends BroadcastReceiver {
   static void send(Context c, String number, String body) throws Exception {
     synchronized(DispatchJob.class){DispatchJob.change(c,a("manual",number));sendNow(c,number,body);}
   }
-  static void sendNow(Context c,String number,String body)throws Exception{
+  static void sendNow(Context c,String number,String body)throws Exception{sendNow(c,number,body,-1);}
+  // sub chooses the SIM; -1 is the phone's default for texts.
+  static void sendNow(Context c,String number,String body,int sub)throws Exception{
     invoke("compose_check","number",number);
     number=DispatchJob.norm(number);
     boolean owner = primary(c);
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
-    SmsManager sm = SmsManager.getDefault();
+    SmsManager sm = sub >= 0 ? c.getSystemService(SmsManager.class).createForSubscriptionId(sub) : SmsManager.getDefault();
     ArrayList<String> parts = sm.divideMessage(body);
     long now = System.currentTimeMillis();
     long id = insert(number, body, now, "Sent", j("category", 0, "reason", "Sending"), 1, 0);

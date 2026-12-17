@@ -188,6 +188,9 @@ impl Rt<'_, '_> {
         if !self.rows("SELECT 1 FROM messages WHERE id=? AND source='Sent'", json!([id]))?.is_empty() {
             return Ok(json!({"status":"outgoing"}));
         }
+        if !self.rows("SELECT 1 FROM delivery WHERE id=?", json!([id]))?.is_empty() {
+            return Ok(json!({"status":"held"}));
+        }
         let key = ev.key();
         // Echo suppression: our own chat reply coming back through the listener.
         let echo = self.rows("SELECT 1 FROM journal WHERE key=? AND kind='sent' AND detail=? AND stamp>?", json!([key, ev.text, self.now - 60_000]))?;

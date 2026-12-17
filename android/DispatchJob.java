@@ -11,7 +11,7 @@ import static local.filter.Core.*;
 // Android storage, alarm and telephony boundary. Rust selects the disposition,
 // reply permission, rate limits, prompt and accepted output.
 public final class DispatchJob extends JobService {
-  static final int DELIVERY=3101, REPLY=3102;
+  static final int DELIVERY=3101, REPLY=3102, ENGINE=3103;
   static final ExecutorService sms=Executors.newSingleThreadExecutor();
   static String norm(String n)throws Exception{return (String)invoke("normalize","number",n);}
 
@@ -22,7 +22,8 @@ public final class DispatchJob extends JobService {
     Object run(JSONArray action)throws Exception{
       JSONObject packet=j("action",action,"primary",Delivery.primary(c),"hold",p.getBoolean("localJunk",true),
           "strict",on("strictArea"),"override",on("manualOverride"),"sensitive",p.getBoolean("aiSensitive",false),"instructions",p.getString("aiInstructions",""),"mask",p.getBoolean("aiMask",false),"limit",p.getInt("aiMaxReplies",3),"areas",filters().optBoolean("areas",true),"connection",Models.connection(),
-          "now",System.currentTimeMillis(),"jitter",ThreadLocalRandom.current().nextInt(10001));
+          "now",System.currentTimeMillis(),"jitter",ThreadLocalRandom.current().nextInt(10001),
+          "engine",new JSONObject(p.getString("engine","{}")),"zone",java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())/60000);
       JSONObject result=new JSONObject("{\"data\":"+dispatch(packet.toString())+"}");
       Object data=result.get("data");
       if(data instanceof JSONObject&&((JSONObject)data).has("error"))throw new Exception(((JSONObject)data).getString("error"));
@@ -55,6 +56,54 @@ public final class DispatchJob extends JobService {
         case "schedule":schedule(c);break;
         case "aiNote":status(c,r.getString(1),r.getString(2));break;
         case "send":Delivery.sendNow(c,r.getString(1),r.getString(2));break;
+        // Automation sends: chat apps through their own reply action, texts on the chosen SIM.
+        case "engineSend":{
+          JSONObject o=r.getJSONObject(1);String text=o.getString("text");
+          if("chat".equals(o.getString("channel"))){Chats.reply(c,o.getString("source"),o.getString("sender"),text);break;}
+          Object to=o.get("to");
+          if(to instanceof JSONArray)Delivery.sendMms(c,(JSONArray)to,text,o.optLong("thread",-1));
+          else Delivery.sendNow(c,(String)to,text,o.optInt("sub",-1));
+          break;
+        }
+        case "propose":{
+          final JSONObject job=r.getJSONObject(1);
+          sms.execute(()->{
+            String answer="",why="";
+            try{answer=model(c,a(Models.connection(),job.getString("prompt")));}
+            catch(Exception e){why=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();}
+            try{change(c,a("engineProposal",job,answer,why));refresh(c);}catch(Exception e){error(c,e);}
+          });
+          break;
+        }
+        case "http":{
+          final String method=r.getString(1),url=r.getString(2),body=r.getString(3),key=r.getString(4),flow=r.getString(5);
+          sms.execute(()->{
+            String result;
+            try{
+              java.net.HttpURLConnection h=(java.net.HttpURLConnection)new java.net.URL(url).openConnection();
+              h.setConnectTimeout(5000);h.setReadTimeout(5000);h.setInstanceFollowRedirects(false);
+              h.setRequestMethod(method.isEmpty()?"POST":method);
+              if(!"GET".equals(method)){h.setDoOutput(true);h.setRequestProperty("Content-Type","application/json");h.getOutputStream().write(body.getBytes("UTF-8"));}
+              result="HTTP "+h.getResponseCode();h.disconnect();
+            }catch(Exception e){result="failed: "+e.getClass().getSimpleName();}
+            try{db.execSQL("INSERT INTO journal(stamp,key,flow,kind,detail) VALUES(?,?,?,?,?)",new Object[]{System.currentTimeMillis(),key,flow,"hook",url+" · "+result});refresh(c);}catch(Exception e){error(c,e);}
+          });
+          break;
+        }
+        case "enginePref":{
+          JSONObject cur=new JSONObject(p.getString("engine","{}")),o=r.getJSONObject(1);
+          for(java.util.Iterator<String> k=o.keys();k.hasNext();){String n=k.next();cur.put(n,o.get(n));}
+          p.edit().putString("engine",cur.toString()).apply();break;
+        }
+        case "engineTimer":engineAt(c,r.getLong(1));break;
+        case "handoff":{
+          String key=r.getString(1);status(c,key,"Handed to you");
+          NotificationManager nm=c.getSystemService(NotificationManager.class);
+          nm.createNotificationChannel(new NotificationChannel("handoff","Conversations handed to you",4));
+          PendingIntent open=PendingIntent.getActivity(c,key.hashCode(),new Intent(c,Notice.class).putExtra("draft",key),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+          nm.notify("handoff",key.hashCode(),new Notification.Builder(c,"handoff").setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle("Handed to you · "+key).setContentText(r.getString(2)).setContentIntent(open).setAutoCancel(true).build());
+          break;
+        }
         case "notify":{
           int id=r.getInt(1);String key=r.getString(2);
           NotificationManager nm=c.getSystemService(NotificationManager.class);
@@ -88,6 +137,22 @@ public final class DispatchJob extends JobService {
     }catch(Exception e){error(c,e);}
   }
 
+  // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
+  static void engineAt(Context c,long due){
+    long delay=Math.max(0,due-System.currentTimeMillis());
+    JobInfo info=new JobInfo.Builder(ENGINE,new ComponentName(c,DispatchJob.class)).setPersisted(true)
+      .setMinimumLatency(delay).setOverrideDeadline(delay+60000).build();
+    if(c.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)error(c,new Exception("Automation scheduler unavailable"));
+    AlarmManager am=c.getSystemService(AlarmManager.class);
+    if(am!=null&&am.canScheduleExactAlarms())
+      am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,due,PendingIntent.getBroadcast(c,ENGINE,new Intent(c,Alarm.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
+  }
+  static void engineRun(Context c){
+    sms.execute(()->{try{change(c,a("engineTimers"));refresh(c);}catch(Exception e){error(c,e);}});
+  }
+  public static final class Alarm extends BroadcastReceiver{
+    public void onReceive(Context c,Intent i){init(c);engineRun(c.getApplicationContext());}
+  }
   static String model(Context c,JSONArray input)throws Exception{
     String route=input.getString(0),prompt=input.getString(1);
     if(route.isEmpty())return Models.local(c,prompt,400);
@@ -119,6 +184,12 @@ public final class DispatchJob extends JobService {
   }
   public boolean onStartJob(JobParameters job){
     init(this);boolean delivery=job.getJobId()==DELIVERY;
+    if(job.getJobId()==ENGINE){
+      sms.execute(()->{
+        try{change(this,a("engineTimers"));refresh(this);}catch(Exception e){error(this,e);}
+        finally{new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
+      });return true;
+    }
     (delivery?io:sms).execute(()->{
       try{
         String now=String.valueOf(System.currentTimeMillis());
