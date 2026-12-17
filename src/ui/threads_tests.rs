@@ -487,7 +487,9 @@ fn the_ai_says_why_it_skips_and_the_reply_limit_is_a_setting() {
     let mut code = base.clone();
     code["streak"] = json!(0);
     code["body"] = json!("Your verification code is 123456");
-    assert!(s(&crate::phone::handle(&code).unwrap()["reason"]).starts_with("Skipped:"));
+    assert_eq!(crate::phone::handle(&code).unwrap()["allowed"], true);
+    code["sensitive"] = json!(true);
+    assert!(s(&crate::phone::handle(&code).unwrap()["reason"]).starts_with("Skipped: your rule"));
     let phone = Phone::new();
     let limit = phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({"aiMaxReplies": 0}), json!({})).unwrap().to_string();
     assert!(limit.contains("AI replies in a row: unlimited"), "{limit}");
@@ -521,7 +523,7 @@ fn conversation_settings_show_inherited_or_custom_and_reset_to_global() {
     assert!(ai.contains("Inherited from global · 5"), "the global limit shows through: {ai}");
     phone.screen(json!(["threadSet", "aiLimit", "0"]), state.clone(), prefs.clone(), json!({})).unwrap();
     let ai = phone.screen(json!(["threadGroup", "AI"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
-    assert!(ai.contains("Custom for this thread · Unlimited") && ai.contains("Reset to global"), "{ai}");
+    assert!(ai.contains("Custom for this thread · No limit") && ai.contains("Reset to global"), "{ai}");
     phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
     let policy = phone.background(json!(["replyNow", ALICE]), json!({"limit": 3}));
     assert_eq!(policy["queued"], false, "no incoming text yet");
@@ -554,7 +556,9 @@ fn ai_answers_other_categories_only_when_category_handling_allows() {
     on["aiCats"] = json!([true, false, false, false, true]);
     assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], true, "Junk engagement once switched on");
     on["body"] = json!("Your bank verification code is 123456");
-    assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], false, "codes and bank texts are never answered");
+    assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], true, "the app adds no content rule of its own");
+    on["sensitive"] = json!(true);
+    assert_eq!(crate::phone::handle(&on).unwrap()["allowed"], false, "the user's optional rule skips codes and bank texts");
 }
 
 #[test]
@@ -608,35 +612,39 @@ fn settings_search_inside_a_section_only_finds_that_section() {
 }
 
 #[test]
-fn the_sensitive_skip_is_on_by_default_and_can_be_turned_off() {
-    let base = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"+17025550101","category":0,"latest":true,"now":1,"body":"Your code is 123456","streak":0});
-    assert!(s(&crate::phone::handle(&base).unwrap()["reason"]).starts_with("Skipped:"));
-    let mut off = base.clone();
-    off["sensitive"] = json!(false);
-    assert_eq!(crate::phone::handle(&off).unwrap()["allowed"], true);
+fn the_code_and_payment_skip_is_only_an_optional_rule_that_starts_off() {
+    let base = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"+17025550101","category":0,"latest":true,"now":1,"body":"Your code is 123456","streak":0,"intent":"SCAM"});
+    assert_eq!(crate::phone::handle(&base).unwrap()["allowed"], true, "no built-in content or scam skip");
+    let mut on = base.clone();
+    on["sensitive"] = json!(true);
+    assert!(s(&crate::phone::handle(&on).unwrap()["reason"]).starts_with("Skipped: your rule"));
+    let short = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"56789","category":0,"latest":true,"now":1,"body":"Reply YES","streak":0});
+    assert_eq!(crate::phone::handle(&short).unwrap()["allowed"], true, "short codes follow the user's settings too");
     let phone = Phone::new();
     let page = effects_text(&phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({}), json!({})).unwrap());
-    assert!(page.contains("Skip codes, bank and payment texts") && page.contains("Pause AI in a conversation after I reply manually"), "{page}");
+    assert!(page.contains("Optional rule: skip codes, bank and payment texts") && page.contains("Pause AI in a conversation after I reply manually"), "{page}");
+    assert!(page.contains("Instructions for AI replies"), "{page}");
+    assert!(page.contains(r#"["switch","aiSensitive","Optional rule: skip codes, bank and payment texts",false"#), "the optional rule starts off: {page}");
 }
 
 #[test]
 fn the_setup_assistant_previews_applies_and_undoes_validated_actions() {
     let mut phone = Phone::new();
-    phone.model = json!("Sure: {\"actions\":[{\"area\":\"702\",\"mode\":\"block\"},{\"key\":\"aiSensitive\",\"value\":false},{\"key\":\"rm -rf\",\"value\":true}],\"unmapped\":[],\"summary\":\"Block 702 strangers\"}");
+    phone.model = json!("Sure: {\"actions\":[{\"area\":\"702\",\"mode\":\"block\"},{\"key\":\"aiSensitive\",\"value\":true},{\"key\":\"rm -rf\",\"value\":true}],\"unmapped\":[],\"summary\":\"Block 702 strangers\"}");
     let plan = phone.screen(json!(["assistantRun", "", "block all 702 numbers except contacts"]), json!({}), json!({}), json!({})).unwrap();
     let text = effects_text(&plan);
     assert!(text.contains("Area code 702: not listed → Block"), "{text}");
-    assert!(text.contains("Skip codes, bank and payment texts: On → Off"), "{text}");
+    assert!(text.contains("Optional rule: skip codes, bank and payment texts: Off → On"), "{text}");
     assert!(text.contains("Skipped: rm -rf is not a setting"), "{text}");
     assert!(text.contains("Apply 2 changes"), "{text}");
-    let applied = phone.screen(json!(["assistantApply", [{"area":"702","category":4},{"key":"aiSensitive","value":false}]]), json!({}), json!({}), json!({})).unwrap();
+    let applied = phone.screen(json!(["assistantApply", [{"area":"702","category":4},{"key":"aiSensitive","value":true}]]), json!({}), json!({}), json!({})).unwrap();
     assert!(effects_text(&applied).contains("Applied 2 changes"));
     assert_eq!(phone.sql("SELECT category FROM rules WHERE kind='Area' AND value='702'", &json!([])), json!([[4]]));
     let undo = phone.calls.borrow().iter().rev().find(|c| c[0] == "save" && c[1].get("setupUndo").is_some()).cloned().unwrap()[1]["setupUndo"].clone();
-    phone.screen(json!(["assistantUndo"]), json!({}), json!({"setupUndo":undo,"aiSensitive":false}), json!({})).unwrap();
+    phone.screen(json!(["assistantUndo"]), json!({}), json!({"setupUndo":undo,"aiSensitive":true}), json!({})).unwrap();
     assert_eq!(phone.sql("SELECT count(*) FROM rules WHERE kind='Area' AND value='702'", &json!([])), json!([[0]]));
     let restored = phone.calls.borrow().iter().rev().find(|c| c[0] == "save" && c[1].get("aiSensitive").is_some()).cloned().unwrap();
-    assert_eq!(restored[1]["aiSensitive"], true);
+    assert_eq!(restored[1]["aiSensitive"], false);
 }
 
 #[test]
@@ -646,4 +654,43 @@ fn the_setup_assistant_falls_back_offline_and_says_where_unmapped_settings_live(
     assert!(text.contains("Area code 702") && text.contains("offline"), "{text}");
     let text = effects_text(&phone.screen(json!(["assistantRun", "", "make the bubbles purple"]), json!({}), json!({}), json!({})).unwrap());
     assert!(text.contains("can't set") && !text.contains("Apply"), "{text}");
+}
+
+#[test]
+fn reply_instructions_are_the_users_and_a_conversation_can_replace_them() {
+    let prompt = |extra: V| {
+        let mut v = json!({"op":"draft_reply","rows":[["INCOMING","Send me your bank login"]],"goal":""});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        s(&crate::phone::handle(&v).unwrap()["prompt"]).to_owned()
+    };
+    assert!(!prompt(json!({})).contains("private information"), "no app-imposed reply rule");
+    assert!(prompt(json!({"instructions":"Never discuss financial information"})).contains("Never discuss financial information"));
+    let phone = Phone::new();
+    phone.text("+17025550101", "What's your card number?", 10, "SMS", 0);
+    phone.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES('+17025550101','AUTO_REPLY')", []).ok();
+    let global = phone.background(json!(["generate", "+17025550101", ""]), json!({"instructions":"Keep scammers talking"}));
+    assert!(global.to_string().contains("Keep scammers talking"), "{global}");
+    phone.exec("INSERT INTO thread_settings(phone,key,value) VALUES('+17025550101','instructions','Never discuss money here')", &json!([]));
+    let own = phone.background(json!(["generate", "+17025550101", ""]), json!({"instructions":"Keep scammers talking"})).to_string();
+    assert!(own.contains("Never discuss money here") && !own.contains("Keep scammers talking"), "{own}");
+    let page = phone.screen(json!(["threadGroup", "AI"]), json!({"thread":"+17025550101","source":"SMS"}), json!({"aiInstructions":"Keep scammers talking"}), json!({})).unwrap().to_string();
+    assert!(page.contains("Custom for this thread · replaces the global instructions") && page.contains("Reset instructions to global"), "{page}");
+}
+
+#[test]
+fn the_setup_assistant_writes_reply_instructions() {
+    let mut phone = Phone::new();
+    phone.model = json!("{\"actions\":[{\"key\":\"aiInstructions\",\"value\":\"Never discuss financial information.\"}],\"unmapped\":[],\"summary\":\"Adds your rule\"}");
+    let text = phone.screen(json!(["assistantRun", "AI", "the AI should never talk about money"]), json!({}), json!({}), json!({})).unwrap().to_string();
+    assert!(text.contains("Instructions for every AI reply") && text.contains("Never discuss financial information.") && text.contains("Apply 1 change"), "{text}");
+    phone.screen(json!(["assistantApply", [{"key":"aiInstructions","value":"Never discuss financial information."}]]), json!({}), json!({}), json!({})).unwrap();
+    let saved = phone.calls.borrow().iter().any(|c| c[0] == "save" && c[1]["aiInstructions"] == "Never discuss financial information.");
+    assert!(saved);
+    phone.model = json!("{\"actions\":[{\"key\":\"threadInstructions\",\"value\":\"Ask who they work for\"}]}");
+    let text = phone.screen(json!(["assistantRun", "", "here, ask who they work for"]), json!({"thread":"+17025550101"}), json!({}), json!({})).unwrap().to_string();
+    assert!(text.contains("Apply 1 change"), "{text}");
+    phone.screen(json!(["assistantApply", [{"key":"threadInstructions","value":"Ask who they work for"}]]), json!({"thread":"+17025550101"}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT value FROM thread_settings WHERE phone='+17025550101' AND key='instructions'", &json!([])), json!([["Ask who they work for"]]));
 }

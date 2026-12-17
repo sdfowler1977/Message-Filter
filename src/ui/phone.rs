@@ -97,11 +97,13 @@ impl Ui<'_> {
  required(&dest,"Choose a recipient")?;
  let cfg=self.call(json!(["agentRead",dest]))?;
  let mut n=vec![accent(&dest),choose("take",&["Off","Draft only","Auto-reply"],MODES.iter().position(|m|cfg[0]==*m).unwrap_or(0)),field("goal","Optional goal for this thread",s(&cfg[1]),"lines"),
- note(if flag(&self.p["manualOverride"]){"Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times in a row. Sending a message yourself turns AI off for this conversation. Codes, alerts and short numbers are skipped."}else{"Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times in a row. Sending a message yourself resets that count and keeps AI on. Codes, alerts and short numbers are skipped."}),
+ note(format!("Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and {} in a row. Sending a message yourself resets that count{}. Which texts the AI answers and how it replies follow your AI settings and instructions.",
+ menu::limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3)),
+ if flag(&self.p["manualOverride"]){" and pauses AI for this conversation"}else{" and keeps AI on"})),
  note("Spam Denied does not need to be your default SMS app for AI replies. It needs SMS receive and send permission.")];
  if !connection.is_empty(){
  n.push(check("peer","Use configured provider",cfg[2]==connection,V::Null));
- n.push(note(format!("When enabled, up to ten recent messages and your goal go to {connection}. Numbers and links are masked. Other personal details may remain.")));
+ n.push(note(format!("When enabled, up to ten recent messages, your goal and your instructions go to {connection}. {}", if flag(&self.p["aiMask"]) { " Numbers, links and emails are hidden from it (AI settings › AI responses)." } else { "" })));
  }else{n.push(note("On-device model only. Configure another provider in Models."))}
  n.push(primary("Save for this thread",json!(["agentSave",dest,connection])));
  if !s(&cfg[5]).is_empty(){n.push(button("Review draft",json!(["compose",dest,cfg[5]])))}

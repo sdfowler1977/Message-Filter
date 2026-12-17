@@ -22,7 +22,10 @@ const SETTINGS: &[(&str, &str, &str, &str, bool)] = &[
     ("hub", "Include chat app notifications", "Message › Notifications", "pref", false),
     ("auto", "Explain message when opened", "AI", "pref", false),
     ("manualOverride", "Pause AI in a conversation after I reply manually", "AI › AI responses", "pref", false),
-    ("aiSensitive", "Skip codes, bank and payment texts", "AI › AI responses", "pref", true),
+    ("aiSensitive", "Optional rule: skip codes, bank and payment texts", "AI › AI responses", "pref", false),
+    ("aiMask", "Optional: hide numbers, links and emails from AI models on other computers", "AI › AI responses", "pref", false),
+    ("aiInstructions", "Instructions for every AI reply (plain words; empty text clears them)", "AI › AI responses", "text", false),
+    ("threadInstructions", "Instructions for this conversation (replaces the global ones; empty text resets)", "Conversation settings › AI", "thread", false),
     ("aiCat0", "AI may answer General", "AI › Category handling", "pref", true),
     ("aiCat1", "AI may answer Promotion", "AI › Category handling", "pref", false),
     ("aiCat2", "AI may answer Notification", "AI › Category handling", "pref", false),
@@ -37,9 +40,15 @@ fn yes_no(b: bool) -> &'static str {
 }
 
 impl Ui<'_> {
-    fn current(&self, key: &str) -> V {
+    fn current(&mut self, key: &str) -> V {
         let Some(&(_, _, _, kind, def)) = SETTINGS.iter().find(|x| x.0 == key) else { return V::Null };
         match kind {
+            "text" => json!(s(&self.p[key])),
+            "thread" => {
+                let t = s(&self.nav["thread"]).to_owned();
+                let r = self.query("SELECT value FROM thread_settings WHERE phone=? AND key='instructions'", json!([t])).unwrap_or(json!([]));
+                json!(s(&r[0][0]))
+            }
             "filter" => json!(self.p["filters"][key].as_bool().unwrap_or(def)),
             "limit" => json!(self.p[key].as_i64().unwrap_or(3)),
             _ => json!(self.p[key].as_bool().unwrap_or(def)),
@@ -69,6 +78,12 @@ impl Ui<'_> {
             return Err(format!("{key} is not a setting the assistant can change"));
         };
         match kind {
+            "thread" if s(&self.nav["thread"]).is_empty() => Err("Open a conversation to give it its own instructions".into()),
+            "text" | "thread" => match a["value"].as_str() {
+                Some(t) if t.chars().count() <= 2000 => Ok(json!({"key":key,"value":t.trim()})),
+                Some(_) => Err("Instructions must be under 2,000 characters".into()),
+                None => Err("Instructions must be text".into()),
+            },
             "limit" => match a["value"].as_i64() {
                 Some(n @ (0 | 1 | 3 | 5 | 10)) => Ok(json!({"key":key,"value":n})),
                 _ => Err("AI replies in a row must be 1, 3, 5, 10 or unlimited".into()),
@@ -88,7 +103,12 @@ impl Ui<'_> {
         }
         let key = s(&a["key"]);
         let (_, title, place, kind, _) = *SETTINGS.iter().find(|x| x.0 == key).unwrap();
-        let show = |v: &V| if kind == "limit" { menu::limit_text(v.as_i64().unwrap_or(3)) } else { yes_no(flag(v)).to_owned() };
+        let show = |v: &V| match kind {
+            "limit" => menu::limit_text(v.as_i64().unwrap_or(3)),
+            "text" | "thread" if s(v).is_empty() => "none".to_owned(),
+            "text" | "thread" => format!("“{}”", s(v)),
+            _ => yes_no(flag(v)).to_owned(),
+        };
         Ok(format!("{}: {} → {}\n{place}", title.split(" (").next().unwrap_or(title), show(&self.current(key)), show(&a["value"])))
     }
     fn apply_action(&mut self, a: &V) -> Result<V> {
@@ -100,7 +120,14 @@ impl Ui<'_> {
         }
         let key = s(&a["key"]);
         let old = json!({"key":key,"value":self.current(key)});
-        if SETTINGS.iter().any(|x| x.0 == key && x.3 == "filter") {
+        if key == "threadInstructions" {
+            let t = s(&self.nav["thread"]).to_owned();
+            if s(&a["value"]).is_empty() {
+                self.exec("DELETE FROM thread_settings WHERE phone=? AND key='instructions'", json!([t]))?;
+            } else {
+                self.exec("INSERT OR REPLACE INTO thread_settings(phone,key,value) VALUES(?,'instructions',?)", json!([t, a["value"]]))?;
+            }
+        } else if SETTINGS.iter().any(|x| x.0 == key && x.3 == "filter") {
             let mut f = self.p["filters"].clone();
             f[key] = a["value"].clone();
             self.store(json!({"filters":f}))?;
@@ -127,14 +154,20 @@ impl Ui<'_> {
         }
         json!({"actions":actions,"unmapped":[],"summary":""})
     }
-    fn setup_prompt(&self, text: &str, section: &str) -> String {
-        let list: Vec<String> = SETTINGS
-            .iter()
-            .map(|(k, t, w, kind, _)| format!("{k} | {t} | {w} | {} | now {}", if *kind == "limit" { "number" } else { "on/off" }, self.current(k)))
-            .collect();
+    fn setup_prompt(&mut self, text: &str, section: &str) -> String {
+        let in_thread = !s(&self.nav["thread"]).is_empty();
+        let mut list = vec![];
+        for (k, t, w, kind, _) in SETTINGS {
+            if *kind == "thread" && !in_thread {
+                continue;
+            }
+            let now = self.current(k);
+            let kind = match *kind { "limit" => "number", "text" | "thread" => "text", _ => "on/off" };
+            list.push(format!("{k} | {t} | {w} | {kind} | now {now}"));
+        }
         format!(
             "You configure the Spam Denied SMS app. Turn the user's request into setting actions.\n\
-Allowed actions only:\n- {{\"key\":\"<key>\",\"value\":true|false}} for on/off settings, or a number for aiMaxReplies\n\
+Allowed actions only:\n- {{\"key\":\"<key>\",\"value\":true|false}} for on/off settings, a number for aiMaxReplies, or the full new text for instructions (write the user's rule as an instruction to the AI, and keep any existing instructions they did not ask to change)\n\
 - {{\"area\":\"<3-digit area code>\",\"mode\":\"block\"|\"sales\"|\"allow\"}} for area code rules (contacts and existing conversations are always exempt)\n\
 Settings (key | title | where | type | current):\n{}\n\
 AI replies are turned on per conversation from that conversation's menu; there is no global auto-reply switch.\n\
@@ -149,15 +182,18 @@ The user is in the {} settings.\nRequest: {}",
         match s(&a[0]) {
             "assistantSetup" => {
                 let section = s(&a[1]).to_owned();
-                self.show(
+                self.out.push(json!([
+                    "popup",
                     "AI setup assistant",
-                    vec![
+                    [
                         note("Describe what you want in your own words. You'll see exactly what changes before anything is applied, and you can undo it."),
                         field("want", "e.g. block all 702 numbers except contacts", "", "text"),
                         primary("Preview changes", json!(["assistantPlan", section])),
                         output(),
+                        if items(&self.p["setupUndo"]).is_empty() { json!(["slot", "undo"]) } else { button("Undo the last assistant changes", json!(["assistantUndo"])) },
                     ],
-                );
+                    "dialog"
+                ]));
             }
             "assistantPlan" => {
                 let want = s(&self.fields["want"]).trim().to_owned();
@@ -186,6 +222,9 @@ The user is in the {} settings.\nRequest: {}",
                 }
                 for act in items(&plan["actions"]) {
                     match self.check_action(act) {
+                        Ok(v) if v["key"].is_string() && self.current(s(&v["key"])) == v["value"] => {
+                            n.push(note(format!("Already set: {}", self.describe(&v)?.lines().next().unwrap_or("").split(':').next().unwrap_or(""))));
+                        }
                         Ok(v) => {
                             n.push(label(self.describe(&v)?, 15, "ink"));
                             ok.push(v);

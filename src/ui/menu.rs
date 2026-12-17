@@ -35,7 +35,8 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Data & history · import, backup, export", "Message › Data & diagnostics", "data", ""),
     ("Diagnostics", "Message › Data & diagnostics", "diagnostics", ""),
     ("Pause AI in a conversation after I reply manually", "AI › AI responses", "settingsGroup", "AI responses"),
-    ("Skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("Optional rule: skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("Instructions for AI replies · how the AI replies, rules", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI setup assistant", "AI", "assistantSetup", ""),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
@@ -43,7 +44,7 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Background & models", "AI", "background", ""),
     ("Ask Spam Denied", "AI", "ask", ""),
 ];
-pub(super) const THREAD_KEYS: [&str; 5] = ["alerts", "speak", "aiLimit", "manualOverride", "sensitive"];
+pub(super) const THREAD_KEYS: [&str; 6] = ["alerts", "speak", "aiLimit", "manualOverride", "sensitive", "instructions"];
 
 fn entry(title: &str, act: &str, arg: &str) -> V {
     if arg.is_empty() {
@@ -116,7 +117,7 @@ impl Ui<'_> {
         let cfg = self.call(json!(["agentRead", phone]))?;
         let mode = match s(&cfg[0]) { "AUTO_REPLY" => "auto-reply", "DRAFT_ONLY" => "drafts", _ => "off" };
         let limit = self.thread_value(phone, "aiLimit")?;
-        let custom_ai = mode != "off" || limit.is_some() || self.thread_value(phone, "manualOverride")?.is_some() || self.thread_value(phone, "sensitive")?.is_some();
+        let custom_ai = mode != "off" || limit.is_some() || ["manualOverride", "sensitive", "instructions"].iter().any(|k| self.thread_value(phone, k).ok().flatten().is_some());
         let ai = if custom_ai { format!("Custom for this thread · AI {mode}") } else { "Inherited from global · AI off".to_owned() };
         Ok((filter, message, ai))
     }
@@ -250,8 +251,13 @@ impl Ui<'_> {
                     "AI responses" => vec![
                         note("Turn AI on for a conversation from that conversation's menu. Spam Denied does not have to be the default SMS app for AI replies."),
                         self.toggle("manualOverride", "Pause AI in a conversation after I reply manually", false),
-                        self.toggle("aiSensitive", "Skip codes, bank and payment texts", true),
-                        note("On by default, like other messaging apps: the AI does not answer one-time codes or messages about accounts, cards, payments or banking, or texts with 4–8 digit numbers. The reason shows in the conversation. Turn off to let the AI answer them."),
+                        accent("How the AI replies"),
+                        note("Your own rules for every AI reply, in plain words, for example “never discuss money or account details” or “keep scammers talking and ask who they work for”. A conversation can have its own instructions that replace these."),
+                        field("aiInstructions", "Instructions for AI replies", s(&self.p["aiInstructions"]), "lines"),
+                        button("Save instructions", json!(["aiInstructionsSave"])),
+                        self.toggle("aiSensitive", "Optional rule: skip codes, bank and payment texts", false),
+                        note("Off by default. When on, the AI leaves texts with one-time codes, account, card, payment or bank words, or 4–8 digit numbers for you, and the conversation shows why."),
+                        self.toggle("aiMask", "Optional: hide numbers, links and emails from AI models on other computers", false),
                         link(&format!("AI replies in a row: {}", limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))), "aiLimit"),
                     ],
                     "Category handling" => {
@@ -302,7 +308,7 @@ impl Ui<'_> {
                         let cfg = self.call(json!(["agentRead", thread]))?;
                         let mode = match s(&cfg[0]) { "AUTO_REPLY" => Some("Auto-reply"), "DRAFT_ONLY" => Some("Draft only"), _ => None };
                         n.extend([
-                            accent("AI for this conversation"),
+                            accent("AI mode"),
                             note(match mode { Some(m) => format!("Custom for this thread · {m}"), None => "Inherited from global · Off".to_owned() }),
                             button("Change AI mode and goal", json!(["agent", thread])),
                         ]);
@@ -311,13 +317,26 @@ impl Ui<'_> {
                         }
                         let global = limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3));
                         let limit = self.thread_value(&thread, "aiLimit")?;
-                        n.extend(self.setting("AI replies in a row", limit.as_deref(), &global, &[("1", "1"), ("3", "3"), ("5", "5"), ("10", "10"), ("Unlimited", "0")], "aiLimit"));
+                        n.extend(self.setting("AI replies in a row", limit.as_deref(), &global, &[("1", "1"), ("3", "3"), ("5", "5"), ("10", "10"), ("No limit", "0")], "aiLimit"));
                         let manual = self.thread_value(&thread, "manualOverride")?;
                         let g = if flag(&self.p["manualOverride"]) { "on" } else { "off" };
                         n.extend(self.setting("Pause AI after I reply manually", manual.as_deref(), g, &[("On", "on"), ("Off", "off")], "manualOverride"));
                         let sens = self.thread_value(&thread, "sensitive")?;
-                        let g = if self.p["aiSensitive"] == false { "off" } else { "on" };
-                        n.extend(self.setting("Skip codes, bank and payment texts", sens.as_deref(), g, &[("On", "on"), ("Off", "off")], "sensitive"));
+                        let g = if self.p["aiSensitive"] == true { "on" } else { "off" };
+                        n.extend(self.setting("Optional rule: skip codes, bank and payment texts", sens.as_deref(), g, &[("On", "on"), ("Off", "off")], "sensitive"));
+                        let own = self.thread_value(&thread, "instructions")?;
+                        let global = s(&self.p["aiInstructions"]).trim().to_owned();
+                        n.push(accent("How the AI replies here"));
+                        n.push(note(match &own {
+                            Some(_) => "Custom for this thread · replaces the global instructions".to_owned(),
+                            None if global.is_empty() => "Inherited from global · no instructions".to_owned(),
+                            None => format!("Inherited from global · {global}"),
+                        }));
+                        n.push(field("threadInstructions", "Instructions for this conversation", own.as_deref().unwrap_or(""), "lines"));
+                        n.push(button("Save for this conversation", json!(["threadInstructionsSave"])));
+                        if own.is_some() {
+                            n.push(button("Reset instructions to global", json!(["threadSet", "instructions", ""])));
+                        }
                     }
                     _ => return Err("Unknown settings group".into()),
                 }
@@ -337,6 +356,23 @@ impl Ui<'_> {
                 let group = if matches!(key, "alerts" | "speak") { "Message" } else { "AI" };
                 self.close(1);
                 self.menu(&json!(["threadGroup", group]))?;
+            }
+            "aiInstructionsSave" => {
+                let text = s(&self.fields["aiInstructions"]).trim().to_owned();
+                if text.chars().count() > 2000 {
+                    return Err("Keep instructions under 2,000 characters".into());
+                }
+                self.store(json!({"aiInstructions":text}))?;
+                self.toast(if text.is_empty() { "Instructions cleared" } else { "Instructions saved" });
+            }
+            "threadInstructionsSave" => {
+                required(&thread, "Open a conversation first")?;
+                let text = s(&self.fields["threadInstructions"]).trim().to_owned();
+                if text.chars().count() > 2000 {
+                    return Err("Keep instructions under 2,000 characters".into());
+                }
+                self.menu(&json!(["threadSet", "instructions", text]))?;
+                self.toast(if text.is_empty() { "Using the global instructions" } else { "Saved for this conversation" });
             }
             "threadRule" => {
                 required(&thread, "Open a conversation first")?;

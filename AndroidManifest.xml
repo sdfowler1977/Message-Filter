@@ -8,7 +8,7 @@
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
 <uses-permission android:name="android.permission.INTERNET"/>
 <uses-permission android:name="com.google.android.apps.aicore.service.BIND_SERVICE"/>
-<queries><package android:name="com.google.android.aicore"/><intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent></queries>
+<queries><package android:name="com.google.android.aicore"/><intent><action android:name="android.intent.action.SENDTO"/><data android:scheme="smsto"/></intent><intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent><intent><action android:name="android.intent.action.TTS_SERVICE"/></intent><intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent></queries>
 <application android:label="Spam Denied" android:icon="@mipmap/spam_denied" android:roundIcon="@mipmap/spam_denied" android:allowBackup="false" android:networkSecurityConfig="@xml/transport" android:theme="@android:style/Theme.Material.NoActionBar">
 <provider android:name=".MediaFiles" android:authorities="local.filter.media" android:exported="false" android:grantUriPermissions="true"/>
 <receiver android:name=".MediaFiles$Received" android:exported="false"/>

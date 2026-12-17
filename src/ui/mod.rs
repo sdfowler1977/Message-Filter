@@ -192,7 +192,7 @@ impl Ui<'_> {
             | "suggest_replies" | "replyRemote" | "media" | "screenRole" | "contacts"
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
-            | "threadRule" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
+            | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,
         }
         Ok(())

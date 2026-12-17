@@ -2,7 +2,7 @@
 //! provider callbacks, model transport and OS scheduling.
 use super::*;
 use crate::phone::{addr, handle};
-const THREAD:&str="SELECT role,body FROM (SELECT CASE WHEN source='SMS' THEN 'INCOMING' ELSE 'OUTGOING' END role,body,stamp,id FROM messages WHERE sender=? AND (source='SMS' OR (source='Sent' AND reason='Sent to network')) AND category<>4 AND archived=0 AND id NOT IN (SELECT id FROM delivery) AND id NOT IN (SELECT message_id FROM decisions WHERE protected=1 OR intent IN ('SCAM','ALERT') OR peer IN ('SCAM','ALERT')) ORDER BY stamp DESC,id DESC LIMIT 10) ORDER BY stamp,id";
+const THREAD:&str="SELECT role,body FROM (SELECT CASE WHEN source='SMS' THEN 'INCOMING' ELSE 'OUTGOING' END role,body,stamp,id FROM messages WHERE sender=? AND (source='SMS' OR (source='Sent' AND reason='Sent to network')) AND category<>4 AND archived=0 AND id NOT IN (SELECT id FROM delivery) ORDER BY stamp DESC,id DESC LIMIT 10) ORDER BY stamp,id";
 const CONFIG:&str="SELECT ai_takeover_mode,ai_persona_prompt,route,streak,last_auto,draft,generation FROM conversations WHERE phone=?";
 const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source='SMS' AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
 fn fresh_reply(options: &V, recent: &V) -> Result<V> {
@@ -49,6 +49,17 @@ impl Store<'_, '_> {
             .ok()
             .and_then(|rows| rows[0][0].as_str().map(String::from))
     }
+    /// The user's optional skip rule for codes and payment texts: off unless they turn it on.
+    fn sensitive_rule(&mut self, key: &str, v: &V) -> V {
+        match self.thread(key, "sensitive").as_deref() {
+            Some(x) => json!(x == "on"),
+            None => json!(v["sensitive"] == true),
+        }
+    }
+    /// The user's own reply instructions; a conversation's instructions replace the global ones.
+    fn instructions(&mut self, key: &str, v: &V) -> String {
+        self.thread(key, "instructions").unwrap_or_else(|| s(&v["instructions"]).to_owned())
+    }
     fn manual_off(&mut self, key: &str, v: &V) -> bool {
         match self.thread(key, "manualOverride").as_deref() {
             Some(x) => x == "on",
@@ -63,10 +74,7 @@ impl Store<'_, '_> {
             Some(x) => json!(x.parse::<i64>().unwrap_or(3)),
             None => v["limit"].clone(),
         };
-        let sensitive = match self.thread(key, "sensitive").as_deref() {
-            Some(x) => json!(x == "on"),
-            None => json!(v["sensitive"] != false),
-        };
+        let sensitive = self.sensitive_rule(key, v);
         let rows = self.query(LATEST, json!([id, key, key]))?;
         let r = &rows[0];
         handle(
@@ -74,10 +82,13 @@ impl Store<'_, '_> {
     "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":limit,"aiCats":v["aiCats"],"sensitive":sensitive}),
         )
     }
-    fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool) -> Result<V> {
+    fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool, v: &V) -> Result<V> {
+        let instructions = self.instructions(key, v);
+        let sensitive = self.sensitive_rule(key, v);
         let rows = self.query(THREAD, json!([key]))?;
         let prompt = handle(
-            &json!({"op":"draft_reply","rows":rows,"goal":cfg[1],"remote":route!="","automatic":automatic}),
+            &json!({"op":"draft_reply","rows":rows,"goal":cfg[1],"remote":route!="","automatic":automatic,
+                "instructions":instructions,"sensitive":sensitive,"mask":v["mask"]}),
         )?;
         Ok(json!([route, prompt["prompt"]]))
     }
@@ -168,7 +179,7 @@ impl Store<'_, '_> {
         }
         let fresh = job[3] == "";
         if fresh && answer.is_null() {
-            return self.prompt(key, &cfg, &cfg[2], true);
+            return self.prompt(key, &cfg, &cfg[2], true, v);
         }
         let text = if fresh {
             let options = handle(&json!({"op":"reply_options","answer":answer}))?;
@@ -233,7 +244,7 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
         }
         "generate" => {
             let cfg = db.cfg(&key)?;
-            return db.prompt(&key, &cfg, &r[2], false);
+            return db.prompt(&key, &cfg, &r[2], false, v);
         }
         "finish" => {
             db.exec("UPDATE decisions SET pending=0 WHERE message_id=? AND EXISTS(SELECT 1 FROM delivery WHERE id=?)",json!([r[1],r[1]]))?;
@@ -321,7 +332,8 @@ mod tests {
         rows[0][0][6] = json!(3);
         assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 1);
         rows[0][0][6] = json!(2);
-        rows[1][0][2] = json!("SCAM");
+        rows[1][0][0] = json!("Your code is 123456");
+        req["sensitive"] = json!(true);
         assert_eq!(simulate(req, json!([rows[0], rows[1]])).1.len(), 2);
     }
     #[test]

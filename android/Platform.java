@@ -64,6 +64,9 @@ final class Platform {
     out.put("battery",c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()));
     out.put("misses",p.getInt("misses",0));
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
+    out.put("aiInstructions",get("aiInstructions"));
+    String undo=get("setupUndo");
+    out.put("setupUndo",undo.startsWith("[")?new JSONArray(undo):new JSONArray());
     return out;
   }
 
@@ -103,6 +106,17 @@ final class Platform {
     }
   }
 
+  // Read aloud with the phone's own text-to-speech engine.
+  static android.speech.tts.TextToSpeech tts;static boolean ttsReady;static String ttsPending;
+  static void speak(Context c,String text){
+    if(tts!=null&&ttsReady){tts.speak(text,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"msg");return;}
+    ttsPending=text;
+    if(tts==null)tts=new android.speech.tts.TextToSpeech(c.getApplicationContext(),st->{
+      ttsReady=st==android.speech.tts.TextToSpeech.SUCCESS;
+      if(ttsReady&&ttsPending!=null)tts.speak(ttsPending,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"msg");
+      ttsPending=null;
+    });
+  }
   static Object call(Panel c,JSONArray r)throws Exception{
     String cmd=r.getString(0);
     switch(cmd){
@@ -235,6 +249,12 @@ final class Platform {
       case "check":
         try{return Models.check(c,r.getBoolean(1));}catch(Exception e){return Models.describe(e);}
       case "local":return Models.local(c,r.getString(1));
+      case "copy":{
+        ClipboardManager cb=c.getSystemService(ClipboardManager.class);
+        cb.setPrimaryClip(ClipData.newPlainText("Message",r.getString(1)));break;
+      }
+      case "speak":speak(c,r.getString(1));break;
+      case "listen":c.listen();break;
       case "setupModel":return DispatchJob.model(c,new JSONArray().put(Models.connection()).put(r.getString(1)));
       case "remote":{
         String id=r.getString(1),model=r.getString(2);

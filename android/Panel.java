@@ -191,6 +191,8 @@ public class Panel extends Activity {
   // A native dialog owns only its widget handles and Android lifecycle.
   final class Frame {
     Dialog dialog;
+    View page;
+    boolean closed;
     int generation;
     final Map<String, View> widgets=new HashMap<>();
     final JSONObject form=j();
@@ -237,7 +239,7 @@ public class Panel extends Activity {
       try {
         JSONObject reply=new JSONObject(dispatch(input));
         runOnUiThread(()->safe(()->{
-          if(isDestroyed()||request!=f.generation||(f.dialog!=null&&!f.dialog.isShowing()))return;
+          if(isDestroyed()||request!=f.generation||f.closed)return;
           if(reply.has("error")&&output!=null)output.removeAllViews();
           apply(f,reply,false);
         }));
@@ -263,16 +265,20 @@ public class Panel extends Activity {
         case "screen": draw(e);break;
         case "popup":{
           f=new Frame();
-          LinearLayout l=sheet();render(f,l,e.getJSONArray(2));
           Frame added=f;
-          f.dialog=popup(e.getString(1),l);
+          if("dialog".equals(e.optString(3))){
+            LinearLayout l=sheet();render(f,l,e.getJSONArray(2));
+            f.dialog=popup(e.getString(1),l);
+            f.dialog.setOnDismissListener(d->dismiss(added));
+          }else{
+            LinearLayout l=box(false);l.setPadding(dp(4),dp(8),dp(4),dp(16));render(f,l,e.getJSONArray(2));
+            f.page=page(added,e.getString(1),l);
+          }
           stack.add(f);
-          f.dialog.setOnDismissListener(d-> {stack.remove(added);added.generation++;});
           break;
         }
         case "close":{
-          for(int k=e.getInt(1);k>0&&!stack.isEmpty();--k)
-            stack.remove(stack.size()-1).dialog.dismiss();
+          for(int k=e.getInt(1);k>0&&!stack.isEmpty();--k)dismiss(stack.get(stack.size()-1));
           f=top();break;
         }
         case "set":f.patch(e.getString(1),e.get(2));break;
@@ -280,30 +286,107 @@ public class Panel extends Activity {
         case "dispatch":event(f,e.getJSONArray(1));break;
         case "task":task(f,e.getJSONArray(1));break;
         case "toast":toast(e.getString(1));break;
-        case "toEnd":scrolls.remove(viewKey());scrollKey=null;break;
+        case "toEnd":scrolls.remove(viewKey());scrollKey=null;list=null;if(composerField!=null)composerField.setText("");break;
         case "exit":super.onBackPressed();break;
         default:throw new Exception("Unknown view operation");
       }
     }
   }
   void show(){if(root!=null&&!isDestroyed()) safe(()->event(home,a("main")));}
+  // Settings and other screens open as full pages over the list; Back closes the top page,
+  // like the system back stack in other messaging apps.
+  FrameLayout screen;
+  View page(Frame f,String name,LinearLayout content){
+    LinearLayout pg=box(false);
+    pg.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,0xff0b1e2d,0xff050f1b}));
+    insets(pg);
+    LinearLayout top=box(true);
+    top.addView(iconButton("back","Back",()->dismiss(f)));
+    weight(top,single(name,21,INK,true));
+    add(pg,top);divider(pg);
+    ScrollView sc=new ScrollView(this);sc.addView(content);
+    pg.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+    pg.setClickable(true);pg.setFocusable(true);
+    View under=screen.getChildAt(screen.getChildCount()-1);
+    under.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+    screen.addView(pg,new FrameLayout.LayoutParams(-1,-1));
+    pg.requestApplyInsets();
+    // Like search screens in other apps, a page whose first control is a text box opens typing into it.
+    View first=content.getChildCount()>0?content.getChildAt(0):null;
+    if(first instanceof EditText&&((EditText)first).getText().length()==0){
+      EditText e=(EditText)first;
+      e.post(()->{e.requestFocus();getSystemService(android.view.inputmethod.InputMethodManager.class).showSoftInput(e,0);});
+    }
+    return pg;
+  }
+  void dismiss(Frame f){
+    if(f.closed)return;
+    f.closed=true;f.generation++;stack.remove(f);
+    if(f.dialog!=null)f.dialog.dismiss();
+    if(f.page!=null){
+      screen.removeView(f.page);
+      screen.getChildAt(screen.getChildCount()-1).setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+    }
+    getWindow().getDecorView().post(this::pollLive);
+  }
+  void insets(View v){
+    v.setPadding(dp(12),dp(6),dp(12),dp(8));
+    if(Build.VERSION.SDK_INT>=35)v.setOnApplyWindowInsetsListener((x,w)->{
+      android.graphics.Insets in=w.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
+      x.setPadding(in.left+dp(12),in.top+dp(6),in.right+dp(12),in.bottom+dp(8));
+      return w;
+    });
+  }
+  // Status lines update when the app reports a change, not on a timer.
+  final ArrayList<Object[]> lives=new ArrayList<>();
+  void pollLive(){
+    for(Iterator<Object[]> it=lives.iterator();it.hasNext();){
+      Object[] l=it.next();Frame f=(Frame)l[0];TextView t=(TextView)l[1];
+      if(f.closed||(f!=home&&!stack.contains(f))){it.remove();continue;}
+      if(active&&f==top()&&t.isAttachedToWindow())safe(()->event(f,(JSONArray)l[2]));
+    }
+  }
+  // Virtualized list: rows are built from the screen's nodes only while they are on screen.
+  final class Rows extends BaseAdapter{
+    JSONArray items=new JSONArray();Frame f;
+    public int getCount(){return items.length();}
+    public Object getItem(int i){return items.opt(i);}
+    public long getItemId(int i){return i;}
+    public boolean isEnabled(int i){return false;}
+    public View getView(int i,View old,ViewGroup parent){
+      LinearLayout cell=box(false);
+      try{add(cell,node(f,items.getJSONArray(i)));}catch(Exception e){add(cell,label(String.valueOf(e.getMessage()),12,SOFT));}
+      return cell;
+    }
+  }
+  ListView list;Rows rows;
+  EditText composerField;String composerKey;
+  // Voice typing: the phone's own speech recognizer, offline when the phone supports it.
+  void listen(){
+    Intent i=new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+      .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+      .putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true)
+      .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT,"Speak your message");
+    try{startActivityForResult(i,46);}
+    catch(ActivityNotFoundException e){toast("Voice typing isn't available on this phone. Use the keyboard's mic.");}
+  }
   // Screenshots and screen recording are allowed unless the user turns on the privacy option.
   static void privacy(Window w){
     if(on("privacyScreen"))w.addFlags(WindowManager.LayoutParams.FLAG_SECURE);
     else w.clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
   }
   // Scroll positions per list or conversation, so returning to a view lands where the user left it.
-  final HashMap<String,Integer> scrolls=new HashMap<>();
-  ScrollView scroller;View scrolled;String scrollKey;boolean bottomAnchored;
+  final HashMap<String,int[]> scrolls=new HashMap<>();
+  String scrollKey;boolean bottomAnchored;
   JSONArray moreAction;boolean moreAtTop,loadingMore,placed;
   String viewKey(){
     return state.optString("page")+"|"+state.optString("filter")+"|"+state.optString("search")+"|"+state.optString("thread");
   }
   void remember(){
     // A redraw before the last view was placed would save its unscrolled top as the user's position.
-    if(scroller==null||scrollKey==null||!placed)return;
-    int y=scroller.getScrollY();
-    scrolls.put(scrollKey,bottomAnchored?scrolled.getHeight()-y:y);
+    if(list==null||scrollKey==null||!placed)return;
+    int first=list.getFirstVisiblePosition();View c=list.getChildAt(0);
+    scrolls.put(scrollKey,new int[]{bottomAnchored?rows.getCount()-first:first,c==null?0:c.getTop()});
   }
   void draw(JSONArray e)throws Exception {
     Frame next=new Frame();
@@ -319,25 +402,49 @@ public class Panel extends Activity {
     if(scrollKey!=null&&!scrollKey.endsWith("|")&&!scrollKey.equals(viewKey()))scrolls.remove(scrollKey);
     moreAction=null;loadingMore=false;
     privacy(getWindow());
-    render(next,contents,e.getJSONArray(2));
-    ScrollView sc=new ScrollView(this);sc.addView(contents);sc.setFillViewport(true);
+    JSONArray items=e.getJSONArray(2);
+    for(int i=0;i<items.length();i++){
+      JSONArray n=items.getJSONArray(i);
+      if("more".equals(n.optString(0))){moreAction=n.getJSONArray(1);moreAtTop="top".equals(n.optString(2));}
+    }
     String key=viewKey();boolean thread=!state.optString("thread").isEmpty();
-    Integer saved=scrolls.get(key);
-    scroller=sc;scrolled=contents;scrollKey=key;bottomAnchored=thread;placed=false;
-    sc.post(()->{
-      if(saved!=null)sc.scrollTo(0,thread?contents.getHeight()-saved:saved);
-      else if(thread)sc.scrollTo(0,contents.getHeight());
-      if(sc==scroller)placed=true;
-      sc.setOnScrollChangeListener((v,x,y,ox,oy)->{
-        if(moreAction==null||loadingMore||sc!=scroller)return;
-        boolean edge=moreAtTop?y<dp(240):y+sc.getHeight()>=contents.getHeight()-dp(600);
-        if(edge){loadingMore=true;safe(()->event(home,moreAction));}
+    boolean same=list!=null&&key.equals(scrollKey);
+    if(!same){
+      list=new ListView(this);rows=new Rows();
+      list.setDivider(null);list.setSelector(new ColorDrawable(Color.TRANSPARENT));
+      list.setStackFromBottom(thread);list.setClipToPadding(false);
+      list.setTranscriptMode(thread?AbsListView.TRANSCRIPT_MODE_NORMAL:AbsListView.TRANSCRIPT_MODE_DISABLED);
+      ListView lv=list;
+      list.setOnScrollListener(new AbsListView.OnScrollListener(){
+        public void onScrollStateChanged(AbsListView v,int st){}
+        public void onScroll(AbsListView v,int first,int visible,int total){
+          if(moreAction==null||loadingMore||!placed||lv!=list||total==0)return;
+          boolean edge=moreAtTop?first<=2:first+visible>=total-4;
+          if(edge){loadingMore=true;getWindow().getDecorView().post(()->safe(()->event(home,moreAction)));}
+        }
       });
-    });
+    }
+    int[] saved=same?null:scrolls.get(key);
+    int keepFirst=same?list.getFirstVisiblePosition():0;
+    View c0=same?list.getChildAt(0):null;int keepTop=c0==null?0:c0.getTop();
+    boolean atEnd=same&&list.getLastVisiblePosition()>=rows.getCount()-1;
+    int oldCount=rows.getCount();
+    rows.f=next;rows.items=items;
+    if(same)rows.notifyDataSetChanged();else list.setAdapter(rows);
+    ListView lv=list;
+    if(same){
+      if(thread&&atEnd)lv.setSelection(items.length()-1);
+      else if(thread)lv.setSelectionFromTop(Math.max(0,items.length()-(oldCount-keepFirst)),keepTop);
+      else lv.setSelectionFromTop(Math.min(keepFirst,Math.max(0,items.length()-1)),keepTop);
+    }else if(saved!=null)lv.setSelectionFromTop(Math.max(0,thread?items.length()-saved[0]:saved[0]),saved[1]);
+    else if(thread)lv.setSelection(items.length()-1);
+    scrollKey=key;bottomAnchored=thread;placed=false;
+    lv.post(()->{if(lv==list)placed=true;});
     View tabs=node(next,e.getJSONArray(3)),bottom=node(next,e.getJSONArray(4));
     home=next;
     root.removeAllViews();add(root,header);divider(root);
-    root.addView(sc,new LinearLayout.LayoutParams(-1,0,1));
+    if(list.getParent()!=null)((ViewGroup)list.getParent()).removeView(list);
+    root.addView(list,new LinearLayout.LayoutParams(-1,0,1));
     divider(root);add(root,tabs);add(root,bottom);
   }
 
@@ -449,11 +556,11 @@ public class Panel extends Activity {
       case "live":case "status":{
         boolean live=type.equals("live");
         TextView t=label(n.getString(2),15,AQUA);f.widgets.put(live?"status":name,t);
-        if(live)t.post(new Runnable(){public void run(){
-          if(!t.isAttachedToWindow()||isDestroyed())return;
-          if(active&&f==top())safe(()->event(f,n.getJSONArray(1)));
-          t.postDelayed(this,1500);
-        }});
+        if(live){
+          lives.add(new Object[]{f,t,n.getJSONArray(1)});
+          t.setOnClickListener(v->safe(()->event(f,n.getJSONArray(1))));
+          t.post(()->{if(t.isAttachedToWindow()&&f==top())safe(()->event(f,n.getJSONArray(1)));});
+        }
         return t;}
       case "date":return label(new Date(n.getLong(1))+"   ·   "+n.getString(2),12,SOFT);
       case "category":return label(name,14,tint[n.getInt(2)]);
@@ -466,7 +573,6 @@ public class Panel extends Activity {
         time.setPadding(dp(8),0,dp(8),dp(3));card.addView(time);
         card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));return card;}
       case "more":{
-        moreAction=n.getJSONArray(1);moreAtTop="top".equals(n.optString(2));
         TextView t=label("Loading more…",12,SOFT);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));
         return t;}
       case "stack":{
@@ -475,16 +581,36 @@ public class Panel extends Activity {
         boolean out=n.getBoolean(3);
         LinearLayout wrap=box(false);wrap.setGravity(out?Gravity.END:Gravity.START);
         LinearLayout b=box(false);b.setPadding(dp(12),dp(8),dp(12),dp(8));
-        b.setBackground(surface(out?0xff7c4dff:0xff2b2d31,22));
+        GradientDrawable bg=surface(out?0xff7c4dff:0xff2b2d31,22);
+        if(n.optBoolean(7)){bg.setStroke(dp(3),AQUA);b.setAlpha(.85f);}
+        b.setBackground(bg);
         int max=(int)(getResources().getDisplayMetrics().widthPixels*0.78);
         TextView body=label(name,16,Color.WHITE);body.setMaxWidth(max);b.addView(body);
         String status=n.optString(6);
         TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,out?0xccffffff:(n.getInt(4)==4?tint[4]:SOFT));
         b.addView(time);
         b.setOnClickListener(v->safe(()->event(f,n.getJSONArray(5))));
+        b.setOnLongClickListener(v->{safe(()->event(f,n.getJSONArray(5)));return true;});
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.setMargins(0,dp(3),0,dp(3));
         lp.gravity=out?Gravity.END:Gravity.START;
         wrap.addView(b,lp);return wrap;}
+      case "composer":{
+        // One reply box per conversation that survives redraws, so typing, focus and the
+        // keyboard are never lost when a new message arrives.
+        String key=viewKey();
+        if(composerField==null||!key.equals(composerKey)){
+          composerField=field(n.getString(2),"");composerField.setMaxLines(5);
+          composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+          composerKey=key;
+        }
+        if(composerField.getParent()!=null)((ViewGroup)composerField.getParent()).removeView(composerField);
+        f.widgets.put(name,composerField);
+        LinearLayout row=box(true);
+        weight(row,composerField);
+        row.addView(iconButton("mic","Voice typing",()->event(f,n.getJSONArray(4))));
+        ImageButton send=iconButton("send","Send",()->event(f,n.getJSONArray(3)));
+        send.setColorFilter(AQUA);row.addView(send);
+        return row;}
       case "empty":{
         LinearLayout l=box(false);l.setGravity(Gravity.CENTER);l.setPadding(0,dp(66),0,dp(66));
         ImageView icon=new ImageView(this);
@@ -505,6 +631,7 @@ public class Panel extends Activity {
       new BroadcastReceiver() {
         public void onReceive(Context c, Intent i) {
           show();
+          pollLive();
         }
       };
 
@@ -517,19 +644,10 @@ public class Panel extends Activity {
     root = box(false);
     root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
         new int[] {BG, 0xff0b1e2d, 0xff050f1b}));
-    root.setPadding(dp(12), dp(6), dp(12), dp(8));
-    if (Build.VERSION.SDK_INT >= 35)
-      root.setOnApplyWindowInsetsListener(
-          (v, w) -> {
-            android.graphics.Insets in =
-                w.getInsets(
-                    WindowInsets.Type.systemBars()
-                        | WindowInsets.Type.displayCutout()
-                        | WindowInsets.Type.ime());
-            v.setPadding(in.left + dp(12), in.top + dp(6), in.right + dp(12), in.bottom + dp(8));
-            return w;
-          });
-    setContentView(root);
+    insets(root);
+    screen=new FrameLayout(this);
+    screen.addView(root,new FrameLayout.LayoutParams(-1,-1));
+    setContentView(screen);
 
     if (state!=null) safe(()->this.state=new JSONObject(state.getString("navigation","{}")));
     long id=this instanceof Notice?getIntent().getLongExtra("row",-1):-1;
@@ -590,7 +708,10 @@ public class Panel extends Activity {
   }
 
 
-  public void onBackPressed(){safe(()->event(home,a("back")));}
+  public void onBackPressed(){
+    if(!stack.isEmpty())dismiss(top());
+    else safe(()->event(home,a("back")));
+  }
   boolean granted(String permission) {
     return checkSelfPermission("android.permission." + permission) == 0;
   }
@@ -633,6 +754,15 @@ public class Panel extends Activity {
       });return;
     }
     if(k==44){show();return;}
+    if(k==46){
+      ArrayList<String> said=data==null?null:data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+      if(result==RESULT_OK&&said!=null&&!said.isEmpty()&&composerField!=null){
+        String now=composerField.getText().toString();
+        composerField.setText(now.isEmpty()?said.get(0):now+" "+said.get(0));
+        composerField.setSelection(composerField.length());
+      }
+      return;
+    }
     if (k == 21) {
       syncSms();
       toast(Delivery.primary(this)?"Direct SMS and screening enabled":"Companion mode · choose Spam Denied for direct SMS");
