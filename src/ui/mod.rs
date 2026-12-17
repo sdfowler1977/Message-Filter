@@ -2,12 +2,15 @@
 //! The Android adapter renders native controls and exposes platform operations.
 use crate::{json, run, s, CATS, V};
 mod assistant;
+#[cfg(any(test,target_os="android"))]
+mod delivery;
 #[cfg(test)]
 mod checks;
 mod history;
 mod inbox;
 #[cfg(target_os = "android")]
 mod jni;
+mod phone;
 mod policy;
 mod settings;
 mod testscreen;
@@ -178,6 +181,11 @@ impl Ui<'_> {
             | "readCheck" | "testHelp" => self.testscreen(a)?,
             "ask" | "guide" | "runLocal" | "askStart" | "manual" | "approve" | "submit"
             | "saveIdea" | "ideas" | "providers" => self.assistant(a)?,
+            "welcome" | "check50" | "wizardReport" | "presets" | "finishSetup" | "queue"
+            | "resolve" | "calls" | "prefixes" | "prefixSave" | "prefixDelete" | "feeds"
+            | "feedLoad" | "feedRemove" | "lookup" | "lookupRun" | "agent" | "agentSave"
+            | "suggest_replies" | "replyRemote" | "media" | "screenRole" | "contacts"
+            | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
             _ => self.settings(a)?,
         }
         Ok(())

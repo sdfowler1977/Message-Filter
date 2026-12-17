@@ -1,6 +1,6 @@
 use super::*;
 
-fn summary(report: &V, compare: bool) -> String {
+pub(super) fn summary(report: &V, compare: bool) -> String {
     if report["total"] == 0 {
         return "No incoming SMS found. This test excludes MMS and RCS.".into();
     }

@@ -58,7 +58,7 @@ impl Ui<'_> {
         }
         n.extend([
             accent("MMS text"),
-            note("Keep your current messaging app as default. Monitoring saves a filtered copy of new downloaded MMS text. It leaves older messages, attachments and other apps’ alerts alone."),
+            note("Monitoring saves a filtered copy of text downloaded by another default app. As default, Spam Denied offers manual carrier downloads under MMS attachments."),
             button(if monitor { "Stop monitoring MMS text" } else { "Monitor new MMS text" }, json!(["monitor", !monitor])),
             button("Check latest MMS", json!(["latest", true])),
             button("Check latest SMS", json!(["latest", false])),
@@ -244,9 +244,10 @@ impl Ui<'_> {
             "settings" => self.show(
                 "Settings",
                 vec![
+                    link("Guided setup","welcome"),link("Calls and spam lists","calls"),link("Delivery queue","queue"),link("MMS attachments","media"),
                     self.toggle("attack", "Under attack", false),
                     self.toggle("archive", "Auto-archive new junk", false),
-                    self.toggle("localJunk", "Keep new junk only in Spam Denied", false),
+                    self.toggle("localJunk", "Keep new junk only in Spam Denied", true),
                     note("Requires the default SMS role. Held texts stay recoverable here. Back them up before uninstalling."),
                     link("Area codes", "areas"),
                     link("Filter settings", "filterSettings"),
@@ -292,7 +293,7 @@ impl Ui<'_> {
                 } else {
                     self.confirm(
                         "Default SMS app",
-                        "Receive and send SMS here. This mode handles text messages only. Keep your current default for multimedia messaging and RCS.",
+                        "Receive, filter and send SMS here. MMS downloads are manual. Sending MMS and using RCS require a compatible app.",
                         json!(["requestRole"]),
                     );
                 }
@@ -305,7 +306,7 @@ impl Ui<'_> {
                 "Data & history",
                 vec![
                     link("Test recent SMS", "recent"),
-                    link("Import SMS inbox", "import"),
+                    link("Import received and sent SMS", "import"),
                     button("Reclassify history", task(json!(["preview", null, -1]))),
                     button("Archive", json!(["nav", "Archive"])),
                     note("CSV and configuration exports are readable. Encrypted backups include messages, rules and preferences. Keys stay on this device."),

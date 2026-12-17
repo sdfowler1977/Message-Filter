@@ -3,7 +3,10 @@ mod audit;
 mod background;
 mod intent;
 mod learning;
+#[cfg(any(target_os = "android", test))]
+mod mms;
 mod outcome;
+mod phone;
 mod protocol;
 mod records;
 mod review;
@@ -215,7 +218,23 @@ fn content(rules: &[Rule], filters: &Filters, n: &str, b: &str, raw: &str) -> V 
 }
 fn advice(q: &str) -> &'static str {
     let x = fold(q);
-    if ["recruit", "hiring", "job ad", "job offer", "mms"]
+    if x.contains("mms") || x.contains("attachment") {
+        return "Open Settings → MMS attachments to download a pending carrier message or view supported parts. Sending MMS and RCS needs a compatible messaging app.";
+    }
+    if x.contains("call") || x.contains("prefix") {
+        return "Open Settings → Calls and spam lists → Choose screening app. The Phone app stays in place. Add area and prefix rules or subscribe to a list. A complaint can be wrong. Trust an individual number to allow it.";
+    }
+    if x.contains("auto-reply") || x.contains("reply") && x.contains("ai") || x.contains("agent") {
+        return "Open New SMS, choose a contact and tap AI agent. Draft only prepares an editable reply. Auto-reply can send three messages in that conversation. Sending manually turns it off.";
+    }
+    if x.contains("import")
+        || x.contains("history")
+        || x.contains("default")
+        || x.contains("send sms")
+    {
+        return "Choose Spam Denied as the default SMS app in Guided setup. Allow SMS access to sync sent and received texts. For a full rescan use Settings → Data & history → Import received and sent SMS.";
+    }
+    if ["recruit", "hiring", "job ad", "job offer"]
         .iter()
         .any(|word| x.contains(word))
     {
@@ -270,8 +289,22 @@ pub fn run(v: &V) -> Result<V, String> {
         return Err("Expected rows containing sender and text".into());
     }
     match s(&v["op"]) {
+        "compose_check" | "draft_reply" | "reply_policy" | "reply_options" | "normalize"
+        | "inbound" | "reputation_request" | "phone_policy" | "feed" | "delivery" => {
+            return phone::handle(v)
+        }
         "call" => {
             let phone = v["number"].as_str().ok_or("Missing number")?;
+            if !v["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|r| r[0] == "Calls")
+            {
+                let mut req = v.clone();
+                req["op"] = json!("phone_policy");
+                return phone::handle(&req);
+            }
             let code = area_code(phone);
             let mut action = 0;
             let mut reason = "No area match";

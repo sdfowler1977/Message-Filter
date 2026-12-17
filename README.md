@@ -1,12 +1,39 @@
-# Spam Denied
+# Spam Denied 2.0
 
-[Install Spam Denied 1.7.1](distribution/Spam-Denied-Release.apk) · [Device checks](TESTING.md)
+[Spam-Denied-2.0.apk](distribution/Spam-Denied-2.0.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-2.0.md) · [Store copy](STORE.md)
 
-Spam Denied is an Android SMS inbox with optional monitoring for downloaded MMS text and selected chat notifications. Rust runs the screen controllers, inbox, rule editors, classification, model routing and data formats. Android adapters render native controls and provide phone services. See [Rust and the Android boundary](review/rust-1.7.md). This build targets Android 10 and later on ARM64 and x86-64. It has no call-screening service.
+Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations and outgoing MMS are unavailable here.** Keep an appropriate app for those services.
 
-**Upgrading the original app.** Install [Spam-Denied-Release.apk](distribution/Spam-Denied-Release.apk) over the original Message Filter installation. It retains the `local.filter` package ID and original release certificate.
+## Install and set up
 
-**Upgrading the test app.** [Spam-Denied.apk](distribution/Spam-Denied.apk) retains the separate `local.filter.test` package ID and test certificate. The release installs alongside that test app. Back up its data before removing it.
+This release uses the original package ID `local.filter` with a new signing certificate. Android cannot install it over an earlier build signed with a different key. Before removing that build, use **Settings → Data & history → Encrypted backup**, save the file outside the app, keep the backup password and record your model endpoint and alias. Switch to another SMS default before uninstalling. Private junk can be lost on uninstall. Credentials, agent settings, subscriptions and downloaded carrier parts are excluded from backups. Restore the backup under **Data & history**. The separate test package `local.filter.test` can coexist.
+
+1. In **Guided setup**, choose Spam Denied as the SMS default and grant SMS, contact and notification access as desired. Without the SMS role the app can only filter copies. With access, received and sent SMS sync from Android. **Data & history → Import received and sent SMS** rescans older records. Private RCS history cannot be imported.
+2. Continue for an automatic read-only local test of up to 50 received texts. Its counts describe the system inbox, which excludes messages held privately.
+3. Leave **Hold junk outside system inbox** on. Optionally block sales and campaign opt-out texts or screen unfamiliar North American areas. Strict mode with no areas configured affects all unfamiliar North American numbers. Choose areas first if you need exceptions.
+
+New junk stays under **Junk** without an inbox alert. Release an item with **Copy to system SMS inbox**. Messages needing model review wait in **Settings → Delivery queue**. If review fails, local filtering decides. A persisted job requests resolution after 90 seconds. Android can delay jobs. Tap an item to resolve it earlier. Importing history never removes existing system texts.
+
+Use the pencil to choose a contact, compose and review an SMS. Confirm to send directly through Android’s SMS service. The app tracks network submission and failure, including multipart SMS. Network acceptance does not establish receipt by another handset.
+
+## Calls and spam lists
+
+Open **Settings → Calls and spam lists → Choose screening app** to grant the independent call screening role. The service checks local data before ringing. An Android timeout or unavailable service allows the call. Carrier settings determine voicemail. This build requests no call-log permission.
+
+- **Area codes** applies to calls and SMS. For example, set 702 to Block and 813 to Sales risk. No area is preset. Allow continues to check message content. An explicit SMS area block wins except for a trusted sender. Contacts and prior replies protect calls from area rules.
+- **Shared phone prefixes** matches 3–10 domestic digits, longest first. A matching prefix takes priority over list and strict-mode checks. Normal leaves content filters in place. Silence corresponds to Promotion for otherwise ordinary texts. Block rejects calls and sends messages to Junk.
+- **Number subscriptions** accepts an HTTPS text or CSV feed with the number in column one. The built-ins are [FTC complaints via US Caller Lookup](https://github.com/usacallerlookup/ftc-robocall-dataset), [FCC complaints](https://opendata.fcc.gov/Consumer/Consumer-Complaints-Data-Unwanted-Calls/vakf-fz8e) and [Castle](https://github.com/castle/disposable-phone-numbers). Refresh is scheduled daily. A failed download retains the previous list. Reports can be inaccurate or reflect spoofing. Use Trust to exempt an individual number.
+- **Check a number** performs an explicit paid-provider lookup using your IPQS, Nomorobo or Call Confident credentials. Only the number you submit goes to the selected service, along with the destination number for Nomorobo. These checks stay outside the live call path.
+
+## Replies
+
+Tap **Suggest reply** in the composer to request up to three options for the last five messages. Tapping one fills the editor. Review and confirm to send. **AI agent** stores an optional goal and one mode per number. Off is the default. Draft only posts a notification. Auto-reply skips options that repeat recent messages or contain redaction markers. It sends the first remaining option after a randomized 5–15 second delay, subject to Android scheduling and a one-minute minimum between sends. After three autonomous replies you must intervene. Sending manually turns the agent off and invalidates outstanding work.
+
+Automatic replies require the SMS role, the latest eligible incoming message and an unchanged conversation setting. Alerts, suspected scams, short codes, alphanumeric IDs and opt-out messages are excluded. Review drafts before enabling automatic replies. A small model can echo questions or make up details. Invalid results are recorded in Diagnostics without sending. Models may make mistakes. Carrier and provider charges may apply.
+
+On-device suggestions use eligible local text. Selecting a configured provider shares a masked transcript and goal, up to ten messages for the agent. Masking reduces exposure of common phone numbers, email addresses and links. Names and other private details may remain. Reconfigure the conversation if you change the provider. The command-line MCP tool `draft_reply` and A2A operation of the same name prepare prompts or validate a supplied answer using caller-provided rows. They cannot send from the phone.
+
+    {"op":"draft_reply","rows":[["INCOMING","Lunch tomorrow?"],["OUTGOING","When?"],["INCOMING","Noon?"]],"remote":true}
 
 **Try it without permissions.** Choose **Test → Health pitch**. Compare it with **Clinic**, then try **Tree service** and **Bank**. These are synthetic examples, separate from your inbox. Replace the sample sender and message with your own text and tap **Run rules** or **Check with local AI**. No area codes or personal keywords are preselected.
 
@@ -28,7 +55,7 @@ The report counts each message once. It also counts texts with recognized opt-ou
 
 ### Background & models
 
-Open **Settings → Background & models** to see battery exemption, pending work, latest review and the synthetic test result. The app runs when there is work. On Android 12 and newer it requests [expedited scheduling](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setExpedited(boolean)) for new reviews and falls back to a standard job if unavailable. Android controls job timing. Earlier decisions, manual changes and read or archived messages are protected from delayed updates. A queued check can resume after process restart. AICore error 30 defers the device check until the app is open when a fallback cannot finish it. Other temporary failures back off and respect reported device cooldowns.
+Open **Settings → Background & models** to see battery exemption, pending work, latest review and the synthetic test result. The app runs when there is work. On Android 12 and newer it requests [expedited scheduling](https://developer.android.com/reference/android/app/job/JobInfo.Builder#setExpedited(boolean)) for new reviews and falls back to a standard job if unavailable. Android controls job timing. Earlier decisions, manual changes and read or archived messages are protected from delayed updates. A queued check can resume after process restart.
 
 Use **Model server** to save a compatible chat endpoint and the case-sensitive alias that your server accepts. You can change the underlying model on the server without editing this connection. The app sends the saved alias each time. HTTP is allowed only for literal private, loopback or Tailscale addresses in this client. Use HTTPS or a trusted encrypted network. A saved key stays encrypted with Android Keystore. The app sends the key only to the configured service and does not follow redirects. Changing a server address requires entering its key again.
 
@@ -44,7 +71,7 @@ The test buttons use a built-in recruiting pitch. Switch on **Use application re
 
 ### MMS text
 
-Keep an MMS-capable messaging app as the default. **Settings → Smart filtering → Monitor new MMS text** opts into saving filtered copies of incoming plain text downloaded after activation. The app schedules a [content-triggered Android job](https://developer.android.com/reference/android/app/job/JobInfo.Builder#addTriggerContentUri(android.app.job.JobInfo.TriggerContentUri)) and checks for changes again on opening. The boot receiver re-registers monitoring when enabled. The system can delay background jobs. Stopping monitoring keeps existing copies. This preference is device-specific.
+**Settings → MMS attachments** opens supported existing parts with Android viewers and offers manual download of new carrier notifications while Spam Denied is default. Download only recognized messages. Carrier support and formats vary. The built-in reader handles ordinary WSP multipart messages with supported text and media. Sending MMS requires a compatible app. In companion mode, **Settings → Smart filtering → Monitor new MMS text** opts into saving filtered copies of incoming plain text downloaded after activation. The app schedules a [content-triggered Android job](https://developer.android.com/reference/android/app/job/JobInfo.Builder#addTriggerContentUri(android.app.job.JobInfo.TriggerContentUri)) and checks for changes again on opening. The boot receiver re-registers monitoring when enabled. The system can delay background jobs. Stopping monitoring keeps existing copies. This preference is device-specific.
 
 Monitoring leaves system messages, attachments and the default app's alerts untouched. Optional notification dismissal is a separate setting and happens after posting. Carrier downloads, RCS and attachment processing are unsupported. The bulk SMS preview and history import use rules only.
 
@@ -54,7 +81,7 @@ Monitoring leaves system messages, attachments and the default app's alerts unto
 - **Rules → Area codes** covers phone numbers on incoming SMS and monitored MMS. Enter a North American area code. **Allow** keeps normal filtering. **Sales risk** moves unmatched ordinary texts to Promotion. **Block** routes texts to Junk and shows the content verdict. Exact trusted numbers are exceptions. Area rules do not cover chat names, short codes or numbers outside +1.
 - **Rules → Filter settings** controls area rules, keywords, learned corrections, automatic checks and alert protection. Open a detection list to edit its terms or pause it. An empty list matches nothing. **Load original terms** loads the initial wording into the editor. Save to apply it.
 - **Rules → Other rule** supports exact trusted senders, sender overrides, literal substring phrases and regular expressions. These advanced rules and exact learned corrections take precedence over contextual keyword protection. Use the keyword editor for broad business topics.
-- **Settings → Message access** enables incoming SMS and alerts. History import and notification access are optional. Use your existing messaging app for MMS attachments and RCS. The test package `local.filter.test` updates the earlier test build in place and remains separate from the original `local.filter` package.
+- **Settings → Message access** controls incoming SMS and alerts. Notification access for third-party chat apps is optional.
 
 ## Why STOP alone is insufficient
 
@@ -118,8 +145,8 @@ The Rust command-line program accepts one JSON request per line through `cargo r
 
 Area history ranks up to 1,500 recent SMS by the number classified as promotions or junk before the area policy. Review the count of other texts and distinct senders before changing a rule. This helps prevent a block from manufacturing its own evidence. Nothing is sent to a provider by this view.
 
-When the app holds the SMS role, the optional local-only setting stores new junk in the private inbox instead of inserting it in the system provider. Open a held message and choose Copy to system SMS inbox to release it. Back up before uninstalling. Automatic system deletion is deliberately replaced with this reversible action. A separate auto-archive option controls visibility inside Spam Denied.
+
 
 ## Local integrations
 
-The headless executable also handles newline-separated JSON-RPC 2.0 requests over standard input and output. The MCP subset supports initialize, ping, tools/list and tools/call with the filter tool. The ACP subset supports protocol 1 initialize, session/new and text session/prompt with a session/update response. A2A message/send accepts a first data part with the same input fields as the CLI, or text for guide questions. These local adapters have no sockets, phone permissions, access to credentials or implicit access to the Android archive. They do not provide an HTTP server or remote administration.
+The headless executable also handles newline-separated JSON-RPC 2.0 requests over standard input and output. The MCP subset supports initialize, ping, tools/list and tools/call with the filter and draft_reply tools. The ACP subset supports protocol 1 initialize, session/new and text session/prompt with a session/update response. A2A message/send accepts a first data part with the same input fields as the CLI, or text for guide questions. These local adapters have no sockets, phone permissions, access to credentials or implicit access to the Android archive. They do not provide an HTTP server or remote administration.

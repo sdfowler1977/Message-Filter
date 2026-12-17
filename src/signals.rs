@@ -198,6 +198,9 @@ impl Filters {
                 return result;
             }
         }
+        if opt_out && self.options["blockOptOut"] == true {
+            return decision(4, "Opt-out campaign preset", true);
+        }
         if let Some(r) = keyword {
             let reason = match (r.kind.as_str(), offer) {
                 ("Lead", true) => " + sales wording",

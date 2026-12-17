@@ -15,6 +15,7 @@ class Core {
   }
 
   static native String call(String json);
+  static native String mms(byte[] data);
 
   static final String[] cats = {"General", "Promotion", "Notification", "Transaction", "Junk"};
   static final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -34,6 +35,14 @@ class Core {
       inbox.beginTransaction();
       try {
         for (int i=0;i<statements.length();i++) inbox.execSQL(statements.getString(i));
+        if(inbox.getVersion()>0&&inbox.getVersion()<5){
+          try(Cursor aliases=inbox.rawQuery("SELECT DISTINCT sender FROM messages WHERE source IN ('SMS','Sent') AND sender IS NOT NULL ORDER BY sender",null)){
+            while(aliases.moveToNext()){
+              String raw=aliases.getString(0),key=DispatchJob.norm(raw);
+              if(!raw.equals(key))inbox.execSQL("UPDATE OR IGNORE messages SET sender=? WHERE sender=? AND source IN ('SMS','Sent')",new Object[]{key,raw});
+            }
+          }
+        }
         if(inbox.getVersion()!=schema.getInt("version"))inbox.setVersion(schema.getInt("version"));
         inbox.setTransactionSuccessful();
       } finally {inbox.endTransaction();}
@@ -139,7 +148,7 @@ class Core {
       String sender, String body, long stamp, String src, JSONObject decision, int seen, int arc)
       throws Exception {
     ContentValues v = new ContentValues();
-    v.put("sender", sender);
+    v.put("sender", ("SMS".equals(src)||"Sent".equals(src))?DispatchJob.norm(sender):sender);
     v.put("body", body);
     v.put("stamp", stamp);
     v.put("source", src);
@@ -177,14 +186,22 @@ class Core {
       error(c, e);
       d = j("category", 0, "reason", "Unclassified · see Diagnostics");
     }
-    int cat = d.getInt("category");
-    boolean hold = deliver && cat == 4 && on("localJunk");
+    if(sms){
+      JSONObject policy=null;
+      try{policy=Lists.policy(c,sender,false,Boolean.TRUE.equals(prior));}
+      catch(Exception ex){error(c,ex);}
+      d=(JSONObject)invoke("inbound","decision",d,"policy",policy,"now",System.currentTimeMillis(),
+        "available",ReviewJob.enabled()&&(Smart.allowed("backgroundAI")||Smart.visible));
+    }
+    int cat=d.getInt("category");
+    boolean wait=sms&&d.optBoolean("review");
     long id;
     try {
       db.beginTransaction();
       try {
         id = insert(sender, body, stamp, src, d, 0, cat == 4 && on("archive") ? 1 : 0);
         if (sms) Smart.remember(id, prior, d);
+        if(sms && id>=0 && notify)db.execSQL("INSERT INTO delivery VALUES(?,?)",new Object[]{id,d.getLong("deadline")});
         if (deliver && id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
         db.setTransactionSuccessful();
       } finally {
@@ -195,17 +212,15 @@ class Core {
       throw failure;
     }
     if (id < 0) return;
-    if (deliver && !hold) {
-      try {
-        Delivery.incoming(c, sender, body, stamp, sub);
-        db.execSQL("DELETE FROM local_sms WHERE message_id=?", new Object[] {id});
-      } catch (Exception unavailable) {
-        error(c, unavailable);
-      }
-    }
-    if (sms && d.optBoolean("review")) Smart.drain(c);
+    if(sms && notify){
+      if(wait){DispatchJob.schedule(c);Smart.drain(c);}
+      else DispatchJob.finishMessage(c,id);
+    } else if(notify) alert(c,id,sender,body,cat);
     refresh(c);
-    if (!notify || !p.getBoolean("alert" + cat, cat != 4 && cat != 1)) return;
+  }
+
+  static void alert(Context c,long id,String sender,String body,int cat){
+    if (cat==4 || !p.getBoolean("alert" + cat, cat != 1)) return;
     NotificationManager nm = c.getSystemService(NotificationManager.class);
     String channel = "messages" + cat;
     nm.createNotificationChannel(new NotificationChannel(channel, cats[cat], cat == 4 ? 2 : 3));
@@ -290,15 +305,18 @@ class Core {
     return (JSONObject) invoke("audit", "rows", rows, "keywords", keywords);
   }
 
-  static int history(Context c) throws Exception {
+  static int history(Context c) throws Exception {return history(c,false);}
+  static int history(Context c,boolean sync) throws Exception {
+    long after=sync?p.getLong("lastImport",0):0;
+    long started=System.currentTimeMillis();
     int count = 0;
     try (Cursor cursor =
         c.getContentResolver()
             .query(
-                Telephony.Sms.Inbox.CONTENT_URI,
-                new String[] {"address", "body", "date", "read"},
-                null,
-                null,
+                Telephony.Sms.CONTENT_URI,
+                new String[] {"address", "body", "date", "read","type"},
+                "type IN (1,2) AND date>=?",
+                new String[]{String.valueOf(after)},
                 "date DESC")) {
       if (cursor == null) throw new Exception("SMS inbox unavailable");
       while (!cursor.isAfterLast()) {
@@ -309,7 +327,7 @@ class Core {
                   cursor.isNull(0) ? "Unknown" : cursor.getString(0),
                   cursor.isNull(1) ? "" : cursor.getString(1),
                   cursor.getLong(2),
-                  cursor.getInt(3)));
+                  cursor.getInt(3),cursor.getInt(4)==2?"Sent":"SMS"));
         if (batch.length() == 0) break;
         JSONArray results = (JSONArray) invoke("batch", "rows", batch);
         db.beginTransaction();
@@ -320,8 +338,8 @@ class Core {
                     m.getString(0),
                     m.getString(1),
                     m.getLong(2),
-                    "SMS",
-                    results.getJSONObject(i),
+                    m.getString(4),
+                    "Sent".equals(m.getString(4))? j("category",0,"reason","Sent to network"):results.getJSONObject(i),
                     m.getInt(3),
                     0)
                 > 0) count++;
@@ -332,6 +350,7 @@ class Core {
         }
       }
     }
+    p.edit().putLong("lastImport",started-60000).apply();
     return count;
   }
 }

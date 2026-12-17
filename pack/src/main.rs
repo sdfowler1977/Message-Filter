@@ -224,7 +224,7 @@ fn both_build_paths_include_aicore_future_adapter() {
 
 #[test]
 fn published_screens_are_in_both_rust_libraries() {
-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied.apk");
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied-2.0.apk");
     let mut archive = ZipArchive::new(File::open(apk).unwrap()).unwrap();
     let contains = |data: &[u8], key: &str| data.windows(key.len()).any(|w| w == key.as_bytes());
     let labels = [
@@ -233,6 +233,9 @@ fn published_screens_are_in_both_rust_libraries() {
         "Test both in background",
         "Test recent SMS",
         "Ask about filtering",
+        "Conversation agent",
+        "Number prefixes",
+        "Hold junk outside system inbox",
     ];
     for abi in ["arm64-v8a", "x86_64"] {
         let name = format!("lib/{abi}/libfilter.so");
@@ -322,6 +325,7 @@ fn main() -> Result<()> {
         .args(files(&classes, "class")?)
         .args(&libs.jars))?;
     let manifest = fs::read_to_string("AndroidManifest.xml")?
+        .replace("local.filter.media", &format!("{APP}.media"))
         .replace("package=\"local.filter\"", &format!("package=\"{APP}\""))
         .replace("android:name=\".", "android:name=\"local.filter.");
     let xml = output.join("AndroidManifest.xml");

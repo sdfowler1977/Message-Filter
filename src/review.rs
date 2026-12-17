@@ -68,7 +68,10 @@ pub(super) fn prompt(v: &V) -> V {
             Phrase, regex Pattern and learned corrections. Under attack tightens filtering. \
             Smart filtering checks intent locally and can review unread messages with AICore when the app is visible. \
             Test lets you check the latest SMS or MMS text privately. Settings > Smart filtering can monitor new \
-            MMS text downloaded by the default app. Attachments and RCS are not processed. \
+            MMS text downloaded by the default app. MMS attachments offers manual carrier downloads and system viewers. RCS and outgoing MMS need another app. \
+            Choose Spam Denied as SMS default to quarantine new junk and send directly. Guided setup imports sent and received SMS. \
+            Settings > Calls and spam lists enables independent call screening, shared prefixes and list subscriptions. \
+            Choose a contact in New SMS. Suggest reply fills the editor. AI agent has per-thread Off, Draft only and Auto-reply. Sending manually disables the agent. \
             Hub includes selected chat notifications. Data offers history import, CSV and encrypted backup.\n");
     } else {
         prompt.push_str(&format!(
@@ -182,6 +185,15 @@ pub(super) fn request(v: &V) -> Result<V, String> {
                     json!({"model":model,"messages":messages,"stream":false}),
                 )
             };
+            if v["replies"] == true {
+                let schema =
+                    json!({"type":"array","items":{"type":"string"},"minItems":3,"maxItems":3});
+                if url.ends_with("/chat/completions") {
+                    body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"replies","strict":true,"schema":schema}});
+                } else if url.ends_with("/api/chat") {
+                    body["format"] = schema;
+                }
+            }
             if v["intent"] == true && url.ends_with("/chat/completions") {
                 body["temperature"] = json!(0.0);
                 body["max_tokens"] = json!(256);

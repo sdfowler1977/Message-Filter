@@ -1,0 +1,156 @@
+use super::*;
+const FEEDS:[(&str,&str);3]=[
+ ("FTC complaints · US Caller Lookup","https://raw.githubusercontent.com/usacallerlookup/ftc-robocall-dataset/main/data/ftc-complaints-by-number.csv.gz"),
+ ("FCC · latest 50,000 complaints","https://opendata.fcc.gov/resource/vakf-fz8e.csv?%24select=caller_id_number&%24order=issue_date%20DESC&%24limit=50000"),
+ ("Castle · disposable numbers","https://raw.githubusercontent.com/castle/disposable-phone-numbers/master/disposable-phone-numbers.txt")];
+const MODES: [&str; 3] = ["OFF", "DRAFT_ONLY", "AUTO_REPLY"];
+impl Ui<'_> {
+    pub(super) fn phone(&mut self, a: &V) -> Result {
+        let cmd = s(&a[0]);
+        let dest = if s(&a[1]).is_empty() {
+            s(&self.fields["to"])
+        } else {
+            s(&a[1])
+        }
+        .trim()
+        .to_owned();
+        let connection = s(&self.p["connection"]).to_owned();
+        match cmd{
+ "welcome"=>self.show("1 / 3   •   Messages",vec![
+ accent("SMS screening and direct replies"),
+ note("Google RCS chats are unavailable here. Use a compatible app for RCS and sending MMS. With another default app we can only sort a copy."),
+ note("Choose Spam Denied as default to quarantine new junk before inbox delivery. Received and sent SMS sync when access is granted."),
+ link(if flag(&self.p["primary"]){"SMS default enabled"}else{"Make default SMS app"},"requestRole"),
+ link("Allow message alerts","notification"),
+ button("Allow SMS history",json!(["permission","READ_SMS",46])),
+ button("Allow contact matching",json!(["permission","READ_CONTACTS",45])),
+ primary("Next · Check 50 messages",json!(["check50"]))]),
+ "check50"=>{
+ if !flag(&self.p["read"])&&!flag(&a[1]){
+ self.call(json!(["permission","READ_SMS",43]))?;
+ }else{
+ self.close(1);
+ let mut n=vec![note("Read-only analysis of up to 50 incoming texts on this device."),output()];
+ if !flag(&self.p["read"]){n.push(note("SMS access unavailable. You can run this later from Data & history."))}
+ n.push(primary("Next · Protection",json!(["presets"])));
+ self.show("2 / 3   •   Local test",n);
+ if flag(&self.p["read"]){self.out.push(task(json!(["wizardReport"])))}
+ }},
+ "wizardReport"=>{let report=self.call(json!(["audit",50,""]))?;self.result(vec![accent(super::testscreen::summary(&report,false))])},
+ "presets"=>{
+ self.close(1);
+ self.show("3 / 3   •   Protection",vec![
+ self.toggle("localJunk","Hold junk outside system inbox",true),
+ self.option("blockOptOut","Block campaign and sales opt-outs",false),
+ self.toggle("strictArea","Block unknown North American areas",false),
+ note("Strict screening rejects calls and quarantines SMS outside configured areas, except contacts and existing conversations. Allow contact access first. Area Allow still runs content filters."),
+ link("Edit area codes","areas"),link("Calls & spam lists","calls"),
+ primary("Finish setup",json!(["finishSetup"]))])},
+ "finishSetup"=>{self.store(json!({"intro2":true}))?;self.close(1);self.refresh()},
+ "queue"=>{
+ let rows=self.query("SELECT m.id,m.sender,m.body FROM delivery d JOIN messages m ON m.id=d.id ORDER BY m.stamp DESC LIMIT 100",json!([]))?;
+ let mut n=vec![note("Messages stay here during AI review. If review fails or times out, local filtering decides. Tap to use that decision now.")];
+ if items(&rows).is_empty(){n.push(accent("No pending messages"))}
+ for r in items(&rows){n.push(button(format!("{}  ·  {}",s(&r[1]),s(&r[2]).chars().take(80).collect::<String>()),json!(["resolve",r[0]])))}
+ self.show("Delivery queue",n)},
+ "resolve"=>{self.call(a.clone())?;self.close(1);self.refresh()},
+ "calls"=>{
+ let mut n=vec![accent(if flag(&self.p["screening"]){"Call screening active"}else{"Call screening off"}),
+ note("Keep your dialer. Block rejects calls, Sales risk silences them, and Allow keeps content checks. Trusted numbers and prior conversations are exceptions for calls. Caller ID can be spoofed."),
+ link("Choose screening app","screenRole"),link("Area codes","areas"),link("Shared phone prefixes","prefixes"),
+ self.toggle("strictArea","Block unknown North American areas",false),
+ button("Allow contact matching",json!(["permission","READ_CONTACTS",45])),
+ link("Number subscriptions","feeds"),link("Check a number • API keys","lookup"),note(s(&self.p["lastCall"]))];
+ n.push(note("Carrier settings determine voicemail. Only calls Android forwards can be screened."));
+ self.show("Calls & SMS",n)},
+ "prefixes"=>{
+ let mut n=vec![note("Match the start of a 10-digit North American number. The longest prefix wins."),field("prefix","3–10 digits","","digits"),choose("policy",&["Normal","Sales risk / silence","Block"],2),link("Save prefix","prefixSave")];
+ let rows=self.query("SELECT value,action FROM prefixes ORDER BY value",json!([]))?;
+ for r in items(&rows){n.push(button(format!("Remove {} · {}",s(&r[0]),["Normal","Sales risk","Block"][num(&r[1]).clamp(0,2) as usize]),json!(["prefixDelete",r[0]])))}
+ self.show("Number prefixes",n)},
+ "prefixSave"|"prefixDelete"=>{
+ if cmd=="prefixSave"{
+ let x=s(&self.fields["prefix"]);if !(3..=10).contains(&x.len())|| !x.bytes().all(|b|b.is_ascii_digit())||x.as_bytes()[0]<b'2'{return Err("Enter a valid prefix".into())}
+ self.exec("INSERT OR REPLACE INTO prefixes VALUES(?,?)",json!([x,self.fields["policy"]]))?;
+ }else{self.exec("DELETE FROM prefixes WHERE value=?",json!([a[1]]))?}
+ self.close(1);self.phone(&json!(["prefixes"]))?},
+ "feeds"=>{
+ let rows=self.query("SELECT url,n,status,updated FROM feeds ORDER BY url",json!([]))?;
+ let mut n=vec![note("Subscribe to block matching texts and calls. Complaints can be inaccurate. Matching runs offline. Daily refresh uses your phone’s connection.")];
+ for r in items(&rows){
+ let url=s(&r[0]);let name=FEEDS.iter().find(|x|x.1==url).map(|x|x.0).unwrap_or(url);
+ n.push(accent(format!("{name} · {} numbers · {}",r[1],s(&r[2]))));
+ if num(&r[3])>0{n.push(json!(["date",r[3],"Updated"]))}
+ n.push(line(vec![button("Refresh",task(json!(["feedLoad",url]))),button("Unsubscribe",task(json!(["feedRemove",url])))]));}
+ for (name,url) in FEEDS{if !items(&rows).iter().any(|r|r[0]==url){n.push(button(format!("Subscribe · {name}"),task(json!(["feedLoad",url]))))}}
+ n.extend([field("url","HTTPS CSV or text · number first","","url"),button("Subscribe to URL",task(json!(["feedLoad"]))),output()]);
+ self.show("Spam lists",n)},
+ "feedLoad"|"feedRemove"=>{
+ let url=if a[1].is_string(){s(&a[1])}else{s(&self.fields["url"]).trim()};
+ self.call(json!([cmd,url]))?;self.close(1);self.phone(&json!(["feeds"]))?},
+ "lookup"=>self.show("Reputation lookup",vec![note("Only Check sends the entered number to the selected provider. Charges may apply. Nomorobo also receives your destination number. Keys stay encrypted here."),choose("service",&["IPQS","Nomorobo","Call Confident"],0),field("key","Provider key · blank reuses saved key","","secret"),field("phone","Caller number","","phone"),field("dest","Receiving number · Nomorobo","","phone"),button("Check",task(json!(["lookupRun"]))),output()]),
+ "lookupRun"=>{
+ let name=["IPQS","Nomorobo","Call Confident"][num(&self.fields["service"]).clamp(0,2) as usize];
+ let data=self.call(json!(["reputation",name,self.fields["phone"],self.fields["dest"],self.fields["key"]]))?;
+ self.set("key",json!(""));self.result(vec![label(s(&data),14,"select"),link("Add number or prefix","prefixes")])},
+ "agent"=>{
+ required(&dest,"Choose a recipient")?;
+ let cfg=self.call(json!(["agentRead",dest]))?;
+ let mut n=vec![accent(&dest),choose("take",&["Off","Draft only","Auto-reply"],MODES.iter().position(|m|cfg[0]==*m).unwrap_or(0)),field("goal","Optional goal for this thread",s(&cfg[1]),"lines"),
+ note("Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and three times until you intervene. Manual sending switches it off. Codes, alerts and short numbers are excluded.")];
+ if !connection.is_empty(){
+ n.push(check("peer","Use configured provider",cfg[2]==connection,V::Null));
+ n.push(note(format!("When enabled, up to ten recent messages and your goal go to {connection}. Numbers and links are masked. Other personal details may remain.")));
+ }else{n.push(note("On-device model only. Configure another provider in Models."))}
+ n.push(primary("Save for this thread",json!(["agentSave",dest,connection])));
+ if !s(&cfg[5]).is_empty(){n.push(button("Review draft",json!(["compose",dest,cfg[5]])))}
+ self.show("Conversation agent",n)},
+ "agentSave"=>{
+ let mode=MODES[num(&self.fields["take"]).clamp(0,2) as usize];
+ if mode!="OFF"&&!flag(&self.p["primary"]){return Err("Choose Spam Denied as default SMS app first".into())}
+ if flag(&self.fields["peer"])&&connection!=a[2]{return Err("Connection changed. Reopen agent settings.".into())}
+ let route=if flag(&self.fields["peer"]){connection}else{String::new()};
+ self.call(json!(["agentWrite",dest,mode,self.fields["goal"],route]))?;
+ self.close(1);self.toast("Thread preferences saved")},
+ "suggest_replies"|"replyRemote"=>{
+ required(&dest,"Choose a recipient first")?;
+ let mut n=vec![];
+ if cmd=="suggest_replies"{
+ match self.call(json!(["generate",dest,""])){
+ Ok(options)=>for opt in items(&options){n.push(button(s(opt),json!(["set","body",opt])))},
+ Err(e)=>n.push(note(e))
+ }
+ if !connection.is_empty(){n.push(button(format!("Request masked suggestions from {connection}"),task(json!(["replyRemote",dest,connection]))))}
+ }else{
+ if connection.is_empty()||a[2]!=connection{return Err("Connection changed. Reopen the reply editor.".into())}
+ let options=self.call(json!(["generate",dest,connection]))?;
+ for opt in items(&options){n.push(button(s(opt),json!(["set","body",opt])))}
+ }
+ self.result(n)},
+ "retrieve"=>{self.call(a.clone())?;self.toast("Download requested. Reopen MMS attachments to check the result.")},
+ "carrierParts"=>{
+ let rows=self.call(a.clone())?;
+ let mut n=vec![];
+ for (i,r) in items(&rows).iter().enumerate(){
+ if r[0]=="text/plain"{n.push(label(s(&r[3]),17,"select"))}
+ else{n.push(button(format!("Open {} · {} bytes",s(&r[0]),r[2]),json!(["carrierView",a[1],i,r[0]])))}
+ }
+ self.show("Multimedia message",n)},
+ "media"=>{if !self.read_access(false)?{return Ok(())}
+ let mut n=vec![note("Download only messages you recognize. Downloads use your carrier and may incur charges. Open attachments with a viewer on this device.")];
+ let inbox=self.call(json!(["carrierInbox"]))?;
+ for r in items(&inbox){
+ n.push(json!(["date",r[0],"Carrier MMS"]));
+ if r[1]=="Ready"{n.push(button("View message",task(json!(["carrierParts",r[0]]))))}
+ else{n.push(button(format!("Download MMS  {}",s(&r[1])),task(json!(["retrieve",r[0]]))))}
+ }
+ let rows=match self.call(json!(["parts"])){Ok(rows)=>rows,Err(e)=>{n.push(note(e));json!([])}};
+ for r in items(&rows){n.push(button(format!("{} · {}",s(&r[1]),s(&r[2])),json!(["showPart",r[0],r[1]])))}
+ if items(&rows).is_empty(){n.push(note("No downloaded attachments found"))}
+ self.show("MMS attachments",n)},
+ "screenRole"|"contacts"|"showPart"|"carrierView"=>{self.call(a.clone())?;},
+ _=>return Err("Unknown phone action".into())
+ }
+        Ok(())
+    }
+}

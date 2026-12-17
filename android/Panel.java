@@ -476,13 +476,17 @@ public class Panel extends Activity {
 
     if (state!=null) safe(()->this.state=new JSONObject(state.getString("navigation","{}")));
     long id=this instanceof Notice?getIntent().getLongExtra("row",-1):-1;
-    if (id>0&&state==null) safe(()->event(home,a("view",id)));
+    if(this instanceof Notice&&getIntent().hasExtra("draft"))safe(()->{
+      String n=getIntent().getStringExtra("draft");
+      event(home,a("compose",n,((JSONArray)DispatchJob.change(this,a("agentRead",n))).getString(5)));
+    });
+    else if (id>0&&state==null) safe(()->event(home,a("view",id)));
     else if(Intent.ACTION_SENDTO.equals(getIntent().getAction())&&getIntent().getData()!=null){
       String addr=getIntent().getData().getSchemeSpecificPart().split("\\?",-1)[0];
       safe(()->event(home,a("compose",addr,getIntent().getStringExtra("sms_body"))));
-    }else if(!on("intro")){
+    }else if(!on("intro2")){
       p.edit().putBoolean("intro",true).apply();
-      safe(()->event(home,a("setup")));
+      safe(()->event(home,a("welcome")));
     }
   }
   public void onSaveInstanceState(Bundle b){
@@ -494,6 +498,8 @@ public class Panel extends Activity {
     active = true;
     Smart.visible = true;
     MmsText.resume(this);
+    syncSms();
+    io.execute(()->DispatchJob.schedule(getApplicationContext()));
     Smart.drain(this);
     IntentFilter f = new IntentFilter("local.filter.UPDATE");
     if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
@@ -505,6 +511,18 @@ public class Panel extends Activity {
     }
   }
 
+  static final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
+  void syncSms(){
+    if(!granted("READ_SMS")||!Delivery.primary(this)||!syncing.compareAndSet(false,true))return;
+    Context app=getApplicationContext();
+    io.execute(()->{
+      try{
+        int count=history(app,true);
+        if(count>0)refresh(app);
+      }catch(Exception e){error(app,e);}
+      finally{syncing.set(false);}
+    });
+  }
   public void onPause() {
     active = false;
     Smart.visible = false;
@@ -548,7 +566,18 @@ public class Panel extends Activity {
 
   public void onActivityResult(int k, int result, Intent data) {
     super.onActivityResult(k, result, data);
+    if(k==42){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
+        try(android.database.Cursor contact=getContentResolver().query(data.getData(),
+            new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
+          if(contact!=null&&contact.moveToFirst())top().patch("to",contact.getString(0));
+        }
+      });return;
+    }
+    if(k==44){show();return;}
     if (k == 21) {
+      syncSms();
+      toast(Delivery.primary(this)?"Direct SMS and screening enabled":"Companion mode · choose Spam Denied for direct SMS");
       show();
       return;
     }
@@ -568,6 +597,8 @@ public class Panel extends Activity {
 
   public void onRequestPermissionsResult(int code,String[] names,int[] results){
     super.onRequestPermissionsResult(code,names,results);
+    if(code==46)syncSms();
+    if(code==43){safe(()->event(top(),a("check50",true)));return;}
     if(results.length>0&&results[0]==0){
       if(code==13)safe(()->event(top(),a("import")));
       else show();

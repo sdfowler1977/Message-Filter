@@ -5,6 +5,9 @@ use super::{intent, json, s, V};
 // Send only the classification input. Remove common identifiers before
 // automatic peer review. The sender field and conversation are never included.
 pub(super) fn peer_prompt(v: &V) -> Result<V, String> {
+    intent::prompt(&json!({"body":mask(s(&v["body"])),"replied":v["replied"]}))
+}
+pub(super) fn mask(text: &str) -> String {
     static MASK: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let mask = MASK.get_or_init(|| {
         regex::Regex::new(
@@ -12,8 +15,7 @@ pub(super) fn peer_prompt(v: &V) -> Result<V, String> {
         )
         .unwrap()
     });
-    let body = mask.replace_all(s(&v["body"]), "[removed]");
-    intent::prompt(&json!({"body":body,"replied":v["replied"]}))
+    mask.replace_all(text, "[removed]").into_owned()
 }
 
 pub(super) fn plan(v: &V) -> V {

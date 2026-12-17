@@ -200,7 +200,7 @@ public final class ReviewJob extends JobService {
       String mode=!binding.isEmpty() && binding.equals(get("routeId")) ? Models.autoRoute() : "";
       if (mode.isEmpty() && !Smart.allowed("deviceIntent")) {
         db.execSQL("UPDATE decisions SET pending=0,detail='Review disabled' WHERE message_id=?",new Object[]{id});
-        continue;
+        DispatchJob.finishMessage(app,id);continue;
       }
       ReviewRun run=new ReviewRun(mode,row.optString(9),row.optString(10),binding);
       String phase=phase(app);
@@ -217,13 +217,18 @@ public final class ReviewJob extends JobService {
       long due=wait<0?-1:wait==0?0:System.currentTimeMillis()+wait;
       String note=outcome.getString("note");
       int category=result.getInt("category");
+      boolean holding=query("SELECT id FROM delivery WHERE id=?",String.valueOf(id)).length()>0;
+      if(holding && (pending || (run.local.isEmpty()&&run.peer.isEmpty()))){
+        result.put("category",row.getInt(2)).put("reason",row.getString(5)+" · AI unavailable, local decision");
+        category=row.getInt(2);pending=false;wait=0;
+      }
       ContentValues values=new ContentValues();
       values.put("category",category);
       values.put("reason",result.getString("reason"));
       int changed;
       db.beginTransaction();
       try {
-        changed=db.update("messages",values,"id=? AND reason=? AND category=? AND seen=0 AND archived=0",
+        changed=db.update("messages",values,"id=? AND reason=? AND category=? AND seen=0 AND archived=0 AND id IN (SELECT message_id FROM decisions WHERE pending=1)",
             new String[]{Long.toString(id),row.getString(5),row.getString(2)});
         if (changed==1) db.execSQL("UPDATE decisions SET pending=?,intent=?,peer=?,tries=?,due=?,detail=?"
             +" WHERE message_id=?",new Object[]{pending?1:0,run.local,run.peer,tries+1,due,note,id});
@@ -231,6 +236,7 @@ public final class ReviewJob extends JobService {
             new Object[]{id});
         db.setTransactionSuccessful();
       } finally {db.endTransaction();}
+      if (holding) DispatchJob.finishMessage(app,id);
       if (changed==1) {
         if (category==4) app.getSystemService(NotificationManager.class).cancel((int)id);
         status(app,note,pending);

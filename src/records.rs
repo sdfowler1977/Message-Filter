@@ -33,14 +33,39 @@ pub(super) fn schema(v: &V) -> V {
             "CREATE INDEX IF NOT EXISTS queued ON decisions(pending,due)",
         ]);
     }
-    json!({"version":version.max(3),"statements":sql})
+    if version < 5 {
+        sql.push("ALTER TABLE decisions ADD COLUMN protected INTEGER NOT NULL DEFAULT 0");
+    }
+    sql.extend([
+    "CREATE TABLE IF NOT EXISTS delivery(id INTEGER PRIMARY KEY,deadline INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS conversations(phone TEXT PRIMARY KEY,ai_takeover_mode TEXT DEFAULT 'OFF',ai_persona_prompt TEXT DEFAULT '',route TEXT DEFAULT '',streak INTEGER DEFAULT 0,last_auto INTEGER DEFAULT 0,draft TEXT DEFAULT '',generation INTEGER DEFAULT 0)",
+    "CREATE TABLE IF NOT EXISTS replies(phone TEXT PRIMARY KEY,id INTEGER,due INTEGER,generation INTEGER,response TEXT DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS feeds(url TEXT PRIMARY KEY,updated INTEGER DEFAULT 0,n INTEGER DEFAULT 0,status TEXT DEFAULT '')",
+    "CREATE TABLE IF NOT EXISTS reputation(phone TEXT,url TEXT,PRIMARY KEY(phone,url)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS prefixes(value TEXT PRIMARY KEY,action INTEGER)",
+    "CREATE INDEX IF NOT EXISTS thread_lookup ON messages(sender,source,stamp)",
+    "CREATE TABLE IF NOT EXISTS media(stamp INTEGER PRIMARY KEY,pdu BLOB,subscription INTEGER)",
+    ]);
+    json!({"version":version.max(5),"statements":sql})
 }
 
 fn settings(p: &V) -> V {
     let mut result = json!({});
     for key in [
-        "hub", "attack", "archive", "group", "mute", "dismiss", "alert0", "alert1", "alert2",
-        "alert3", "alert4", "auto",
+        "hub",
+        "attack",
+        "archive",
+        "group",
+        "mute",
+        "dismiss",
+        "alert0",
+        "alert1",
+        "alert2",
+        "alert3",
+        "alert4",
+        "auto",
+        "strictArea",
+        "localJunk",
     ] {
         if p[key].is_boolean() {
             result[key] = p[key].clone();
@@ -61,7 +86,7 @@ pub(super) fn header(v: &V) -> Result<V, String> {
         )),
         Some(2) => Ok(json!(format!(
             "{}\n",
-            json!({"version":2,"rules":rules,"preferences":prefs})
+            json!({"version":2,"rules":rules,"preferences":prefs,"prefixes":v["prefixes"]})
         ))),
         Some(3) => Ok(json!(serde_json::to_string_pretty(
             &json!({"format":1,"settings":prefs,"rules":rules,
@@ -102,7 +127,19 @@ pub(super) fn restore(v: &V) -> Result<V, String> {
             legacy && rule[0] == "Area"
         ]));
     }
-    Ok(json!({"preferences":settings(&header["preferences"]),"rules":rules}))
+    let mut prefixes = vec![];
+    for row in header["prefixes"].as_array().into_iter().flatten() {
+        let x = s(&row[0]);
+        if !(3..=10).contains(&x.len())
+            || !x.bytes().all(|b| b.is_ascii_digit())
+            || x.as_bytes()[0] < b'2'
+            || row[1].as_u64().unwrap_or(3) > 2
+        {
+            return Err("Invalid phone prefix".into());
+        }
+        prefixes.push(row);
+    }
+    Ok(json!({"preferences":settings(&header["preferences"]),"rules":rules,"prefixes":prefixes}))
 }
 
 fn quote(text: &str) -> String {

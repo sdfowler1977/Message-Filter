@@ -123,6 +123,7 @@ final class Files {
     for(Map.Entry<String,?> item:p.getAll().entrySet())
       if(item.getValue() instanceof Boolean)prefs.put(item.getKey(),item.getValue());
     String header=(String)invoke("export_header","kind",kind,"preferences",prefs,
+        "prefixes",kind==2?query("SELECT value,action FROM prefixes"):a(),
         "rules",kind==1?a():savedRules(),"threads",Runtime.getRuntime().availableProcessors(),
         "records",query("SELECT count(*) FROM messages").getJSONArray(0).getInt(0));
     try (OutputStream out = c.getContentResolver().openOutputStream(uri, "wt")) {
@@ -166,6 +167,11 @@ final class Files {
           if(saved.getBoolean(4) && query("SELECT 1 FROM rules WHERE kind='Area' AND value=?",
               saved.getString(1)).length()>0)continue;
           saveRule(saved,-1,saved.getInt(3)==1);
+        }
+        JSONArray prefixes=header.getJSONArray("prefixes");
+        for(int i=0;i<prefixes.length();i++){
+          JSONArray row=prefixes.getJSONArray(i);
+          db.execSQL("INSERT OR REPLACE INTO prefixes VALUES(?,?)",new Object[]{row.getString(0),row.getInt(1)});
         }
         String line;
         while ((line = reader.readLine()) != null) {

@@ -1,0 +1,293 @@
+//! Shared background controller. Android supplies the clock, SQLite connection,
+//! provider callbacks, model transport and OS scheduling.
+use super::*;
+use crate::phone::{addr, handle};
+const THREAD:&str="SELECT role,body FROM (SELECT CASE WHEN source='SMS' THEN 'INCOMING' ELSE 'OUTGOING' END role,body,stamp,id FROM messages WHERE sender=? AND (source='SMS' OR (source='Sent' AND reason='Sent to network')) AND category<>4 AND archived=0 AND id NOT IN (SELECT id FROM delivery) AND id NOT IN (SELECT message_id FROM decisions WHERE protected=1 OR intent IN ('SCAM','ALERT') OR peer IN ('SCAM','ALERT')) ORDER BY stamp DESC,id DESC LIMIT 10) ORDER BY stamp,id";
+const CONFIG:&str="SELECT ai_takeover_mode,ai_persona_prompt,route,streak,last_auto,draft,generation FROM conversations WHERE phone=?";
+const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source='SMS' AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
+fn fresh_reply(options: &V, recent: &V) -> Result<V> {
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .chars()
+            .filter(|x| x.is_alphanumeric())
+            .collect::<String>()
+    };
+    let previous: Vec<_> = items(recent)
+        .iter()
+        .map(|row| normalize(s(&row[1])))
+        .collect();
+    for option in items(options) {
+        let text = s(option);
+        let normalized = normalize(text);
+        if !normalized.is_empty() && !previous.contains(&normalized) && !text.contains("[removed]")
+        {
+            return Ok(option.clone());
+        }
+    }
+    Err("No new reply. The model repeated the conversation or included redacted text.".into())
+}
+struct Store<'a, 'b>(&'a mut Host<'b>);
+impl Store<'_, '_> {
+    fn query(&mut self, sql: &str, args: V) -> Result<V> {
+        (self.0)(json!(["query", sql, args]))
+    }
+    fn exec(&mut self, sql: &str, args: V) -> Result {
+        (self.0)(json!(["exec", sql, args]))?;
+        Ok(())
+    }
+    fn cfg(&mut self, key: &str) -> Result<V> {
+        let row = self.query(CONFIG, json!([key]))?;
+        Ok(if row[0].is_array() {
+            row[0].clone()
+        } else {
+            json!(["OFF", "", "", 0, 0, "", 0])
+        })
+    }
+    fn plan(&mut self, key: &str, id: &V, cfg: &V, v: &V) -> Result<V> {
+        if cfg[0] == "OFF" {
+            return Ok(V::Null);
+        }
+        let rows = self.query(LATEST, json!([id, key, key]))?;
+        let r = &rows[0];
+        handle(
+            &json!({"op":"reply_policy","number":key,"body":r[0],"category":r[1],"intent":r[2],"peer":r[3],"protected":r[4]!=0,
+    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"]}),
+        )
+    }
+    fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool) -> Result<V> {
+        let rows = self.query(THREAD, json!([key]))?;
+        let prompt = handle(
+            &json!({"op":"draft_reply","rows":rows,"goal":cfg[1],"remote":route!="","automatic":automatic}),
+        )?;
+        Ok(json!([route, prompt["prompt"]]))
+    }
+    fn finish(&mut self, id: &V, v: &V) -> Result {
+        let rows=self.query("SELECT m.sender,m.body,m.category,m.stamp,m.seen,l.subscription FROM delivery d JOIN messages m ON m.id=d.id LEFT JOIN local_sms l ON l.message_id=m.id WHERE m.id=?",json!([id]))?;
+        let m = &rows[0];
+        if m.is_null() {
+            return Ok(());
+        }
+        let key = s(&m[0]);
+        let choice = handle(&json!({"op":"delivery","category":m[2],"quarantine":v["hold"]}))?;
+        if m[5].is_number()
+            && choice["publish"] == true
+            && v["primary"] == true
+            && (self.0)(json!(["publish", m]))? == true
+        {
+            self.exec("DELETE FROM local_sms WHERE message_id=?", json!([id]))?;
+        }
+        self.exec("DELETE FROM delivery WHERE id=?", json!([id]))?;
+        if choice["alert"] == true && m[4] == 0 {
+            (self.0)(json!(["alert", id, m]))?;
+        }
+        if m[5].is_number() {
+            let cfg = self.cfg(key)?;
+            if cfg[0] != "OFF" {
+                self.exec(
+                    "UPDATE conversations SET draft='' WHERE phone=?",
+                    json!([key]),
+                )?;
+                if self.plan(key, id, &cfg, v)?["allowed"] == true {
+                    self.exec(
+                        "INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)",
+                        json!([key, id, v["now"], cfg[6]]),
+                    )?;
+                    (self.0)(json!(["schedule"]))?;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn step(&mut self, job: &V, v: &V, answer: &V) -> Result<V> {
+        let key = s(&job[0]);
+        let id = &job[1];
+        let cfg = self.cfg(key)?;
+        if cfg[6] != job[2] || cfg[2] != "" && cfg[2] != v["connection"] {
+            return Ok(V::Null);
+        }
+        let plan = self.plan(key, id, &cfg, v)?;
+        if plan["allowed"] != true
+            || self.query(
+                "SELECT 1 FROM replies WHERE phone=? AND id=? AND generation=? AND response=?",
+                json!([key, id, cfg[6], job[3]]),
+            )?[0]
+                .is_null()
+        {
+            return Ok(V::Null);
+        }
+        let fresh = job[3] == "";
+        if fresh && answer.is_null() {
+            return self.prompt(key, &cfg, &cfg[2], true);
+        }
+        let text = if fresh {
+            let options = handle(&json!({"op":"reply_options","answer":answer}))?;
+            fresh_reply(&options, &self.query(THREAD, json!([key]))?)?
+        } else {
+            job[3].clone()
+        };
+        if plan["auto"] == true && fresh {
+            self.exec(
+                "UPDATE replies SET response=?,due=? WHERE phone=? AND id=?",
+                json!([text, plan["due"], key, id]),
+            )?;
+            return Ok(V::Null);
+        }
+        self.exec(
+            "DELETE FROM replies WHERE phone=? AND id=?",
+            json!([key, id]),
+        )?;
+        if plan["auto"] == true {
+            self.exec(
+                "UPDATE conversations SET streak=streak+1,last_auto=? WHERE phone=?",
+                json!([v["now"], key]),
+            )?;
+            (self.0)(json!(["send", key, text]))?;
+        } else {
+            self.exec(
+                "UPDATE conversations SET draft=? WHERE phone=?",
+                json!([text, key]),
+            )?;
+            (self.0)(json!(["notify", id, key]))?;
+        }
+        Ok(V::Null)
+    }
+}
+pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
+    let mut db = Store(host);
+    let r = &v["action"];
+    let key = addr(s(&r[1]));
+    match s(&r[0]) {
+        "manual" | "agentWrite" => {
+            db.exec("UPDATE conversations SET ai_takeover_mode='OFF',generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
+            db.exec("DELETE FROM replies WHERE phone=?", json!([key]))?;
+            if r[0] == "agentWrite" {
+                db.exec(
+                    "INSERT OR IGNORE INTO conversations(phone) VALUES(?)",
+                    json!([key]),
+                )?;
+                db.exec("UPDATE conversations SET ai_takeover_mode=?,ai_persona_prompt=?,route=? WHERE phone=?",json!([r[2],r[3],r[4],key]))?;
+            }
+        }
+        "agentRead" => return db.cfg(&key),
+        "generate" => {
+            let cfg = db.cfg(&key)?;
+            return db.prompt(&key, &cfg, &r[2], false);
+        }
+        "finish" => {
+            db.exec("UPDATE decisions SET pending=0 WHERE message_id=? AND EXISTS(SELECT 1 FROM delivery WHERE id=?)",json!([r[1],r[1]]))?;
+            db.finish(&r[1], v)?;
+        }
+        "step" => return db.step(&r[1], v, &r[2]),
+        "policy" => {
+            let digits = crate::digits(&key).unwrap_or_default();
+            let listed = db.query(
+                "SELECT 1 FROM reputation WHERE phone=? LIMIT 1",
+                json!([key]),
+            )?;
+            let prefix=db.query("SELECT action FROM prefixes WHERE substr(?,1,length(value))=value ORDER BY length(value) DESC LIMIT 1",json!([digits]))?;
+            let known=r[3]==true||db.query("SELECT 1 FROM messages WHERE sender=? AND source='Sent' AND reason='Sent to network' AND lower(trim(body)) NOT IN ('stop','unsubscribe','end','quit','cancel','stopall') LIMIT 1",json!([key]))?[0].is_array()||(db.0)(json!(["contact",key]))?==true;
+            let rules=db.query("SELECT kind,value,category FROM rules WHERE enabled=1 AND kind IN ('Area','Trust','Sender') ORDER BY kind='Trust' DESC",json!([]))?;
+            return handle(
+                &json!({"op":"phone_policy","number":key,"known":known,"areas":v["areas"],"strict":v["strict"],"listed":listed[0].is_array(),"prefix":prefix[0][0],"verificationFailed":r[2],"rules":rules}),
+            );
+        }
+        _ => return Err("Unknown delivery action".into()),
+    }
+    Ok(V::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn simulate(req: V, replies: V) -> (V, Vec<V>) {
+        let mut calls = vec![];
+        let mut queue = items(&replies).iter();
+        let out = work(&req, &mut |cmd| {
+            let query = cmd[0] == "query";
+            calls.push(cmd);
+            Ok(if query {
+                queue.next().expect("unexpected query").clone()
+            } else {
+                json!(true)
+            })
+        })
+        .unwrap();
+        assert!(queue.next().is_none());
+        (out, calls)
+    }
+    #[test]
+    fn quarantine_precedes_provider_and_alerts() {
+        for cat in [4, 0] {
+            let (_, effects) = simulate(
+                json!({"action":["finish",42],"primary":true,"hold":true}),
+                json!([[["+17025550101", "test", cat, 1000, 0, 1]], []]),
+            );
+            assert_eq!(effects.iter().any(|x| x[0] == "publish"), cat == 0);
+            assert_eq!(effects.iter().any(|x| x[0] == "alert"), cat == 0);
+        }
+    }
+    #[test]
+    fn delayed_dispatch_rechecks_generation_and_risk() {
+        let mut req = json!({"action":["step",["+14155550102",33,2,""],"[\"Hi\",\"Hello\"]"],"primary":true,"now":500000,"jitter":2500});
+        let mut rows = json!([
+            [["AUTO_REPLY", "", "", 1, 400000, "", 2]],
+            [["Hi", 0, "NORMAL", "", 0]],
+            [[1]]
+        ]);
+        let mut generated = rows.clone();
+        generated
+            .as_array_mut()
+            .unwrap()
+            .push(json!([["INCOMING", "Hi"]]));
+        let (_, effects) = simulate(req.clone(), generated);
+        assert_eq!(effects.last().unwrap()[2][0], "Hello");
+        assert_eq!(effects.last().unwrap()[2][1], 507500);
+        assert!(!effects.iter().any(|x| x[0] == "send"));
+        req["action"][1][3] = json!("Hi");
+        req["action"][2] = V::Null;
+        req["now"] = json!(507501);
+        let (_, effects) = simulate(req.clone(), rows.clone());
+        assert_eq!(
+            effects.last().unwrap(),
+            &json!(["send", "+14155550102", "Hi"])
+        );
+        rows[0][0][6] = json!(3);
+        assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 1);
+        rows[0][0][6] = json!(2);
+        rows[1][0][2] = json!("SCAM");
+        assert_eq!(simulate(req, json!([rows[0], rows[1]])).1.len(), 2);
+    }
+    #[test]
+    fn skip_echoes_and_mask_tokens() {
+        let thread = json!([["INCOMING", "Would you prefer coffee or tea"]]);
+        let replies = json!([
+            "Would you prefer coffee or tea?",
+            "Call [removed]",
+            "Tea, thanks."
+        ]);
+        assert_eq!(fresh_reply(&replies, &thread).unwrap(), "Tea, thanks.");
+        assert!(fresh_reply(
+            &json!(["Call [removed]", "would YOU prefer coffee or tea!"]),
+            &thread
+        )
+        .is_err());
+    }
+    #[test]
+    fn draft_and_manual_send() {
+        let req = json!({"action":["step",["+14155550102",33,2,""],r#"["Hi","Hello"]"#],"primary":true,"now":500000});
+        let (_, effects) = simulate(
+            req,
+            json!([
+                [["DRAFT_ONLY", "", "", 1, 400000, "", 2]],
+                [["Hi", 0, "NORMAL", "", 0]],
+                [[1]],
+                [["INCOMING", "Hi"]]
+            ]),
+        );
+        assert!(effects.iter().any(|x| x[0] == "notify"));
+        assert!(!effects.iter().any(|x| x[0] == "send"));
+        let (_, effects) = simulate(json!({"action":["manual","(415) 555-0102"]}), json!([]));
+        assert!(s(&effects[0][1]).contains("ai_takeover_mode='OFF'"));
+        assert_eq!(effects[1][2][0], "+14155550102");
+    }
+}

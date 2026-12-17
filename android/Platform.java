@@ -7,6 +7,7 @@ import android.app.role.RoleManager;
 import android.content.*;
 import android.content.pm.*;
 import android.net.Uri;
+import android.database.Cursor;
 import android.os.Build;
 import android.provider.*;
 import java.util.*;
@@ -32,6 +33,9 @@ final class Platform {
     }
     for(String key:new String[]{"mode","source","device","last","serverUrl","preferred"})out.put(key,get(key));
     for(Map.Entry<String,?> e:p.getAll().entrySet())if(e.getValue() instanceof Boolean)out.put(e.getKey(),e.getValue());
+    out.put("waiting",android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM delivery",null));
+    out.put("screening",c.getSystemService(RoleManager.class).isRoleHeld(RoleManager.ROLE_CALL_SCREENING));
+    out.put("lastCall",get("lastCall"));
     out.put("misses",p.getInt("misses",0));
     return out;
   }
@@ -81,6 +85,56 @@ final class Platform {
         for(int i=0;i<args.length;i++)args[i]=params.getString(i);
         if(cmd.equals("query"))return query(r.getString(1),args);
         db.execSQL(r.getString(1),args);break;
+      }
+      case "screenRole":{
+        RoleManager m=c.getSystemService(RoleManager.class);
+        if(!m.isRoleAvailable(RoleManager.ROLE_CALL_SCREENING))throw new Exception("Call screening unavailable");
+        if(m.isRoleHeld(RoleManager.ROLE_CALL_SCREENING))c.startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+        else c.startActivityForResult(m.createRequestRoleIntent(RoleManager.ROLE_CALL_SCREENING),44);
+        break;
+      }
+      case "contacts":{
+        Intent pick=new Intent(Intent.ACTION_PICK,ContactsContract.CommonDataKinds.Phone.CONTENT_URI);
+        c.startActivityForResult(pick,42);break;
+      }
+      case "agentRead":case "agentWrite":return DispatchJob.change(c,r);
+      case "generate":{
+        String raw=DispatchJob.model(c,(JSONArray)DispatchJob.change(c,r));
+        return invoke("reply_options","answer",raw);
+      }
+      case "resolve":DispatchJob.finishMessage(c,r.getLong(1));break;
+      case "feedLoad":return Lists.load(c,r.getString(1));
+      case "feedRemove":Lists.remove(c,r.getString(1));break;
+      case "reputation":return Lists.lookup(r.getString(1),r.getString(2),r.getString(3),r.getString(4));
+      case "carrierInbox":{
+        JSONArray list=query("SELECT stamp FROM media ORDER BY stamp DESC LIMIT 100");
+        for(int i=0;i<list.length();i++){
+          JSONArray row=list.getJSONArray(i);
+          row.put(get("mms"+row.getLong(0)));
+        }
+        return list;
+      }
+      case "retrieve":MediaFiles.retrieve(c,r.getLong(1));break;
+      case "carrierParts":return MediaFiles.parts(c,r.getLong(1));
+      case "carrierView":{
+        Uri part=MediaFiles.uri(c,r.getLong(1)+"."+r.getInt(2));
+        Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(part,r.getString(3)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        c.startActivity(Intent.createChooser(view,"Open attachment"));break;
+      }
+      case "parts":{
+        JSONArray list=new JSONArray();
+        try(Cursor parts=c.getContentResolver().query(Uri.parse("content://mms/part"),new String[]{"_id","ct","name","cl"},"_data IS NOT NULL",null,"_id DESC")){
+          if(parts!=null)while(parts.moveToNext()&&list.length()<150){
+            String mime=parts.getString(1);
+            if(mime==null||!(mime.startsWith("image/")||mime.startsWith("video/")||mime.startsWith("audio/")||mime.equals("application/pdf")||mime.equals("text/x-vcard")))continue;
+            list.put(a(parts.getLong(0),mime,parts.isNull(2)?parts.isNull(3)?"Attachment":parts.getString(3):parts.getString(2)));
+          }
+        }return list;
+      }
+      case "showPart":{
+        Uri part=ContentUris.withAppendedId(Uri.parse("content://mms/part"),r.getLong(1));
+        Intent view=new Intent(Intent.ACTION_VIEW).setDataAndType(part,r.getString(2)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        c.startActivity(Intent.createChooser(view,"Open attachment"));break;
       }
       case "row":return row(r.getLong(1));
       case "rules":return rules();

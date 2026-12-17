@@ -174,6 +174,10 @@ final class Models {
 
   static String request(String id, String model, boolean responses, String prompt,
       boolean automatic,String expected) throws Exception {
+    return request(id,model,responses,prompt,automatic,expected,false);
+  }
+  static String request(String id,String model,boolean responses,String prompt,
+      boolean automatic,String expected,boolean replies)throws Exception {
     String key, url;
     synchronized (connections) {
       if (!expected.isEmpty() && !expected.equals(connection())) throw new IOException("Connection changed");
@@ -184,7 +188,7 @@ final class Models {
     if (id.equals("Server")) responses = url.endsWith("/responses");
     JSONObject request = (JSONObject) invoke(
         "provider_request", "provider", id, "model", model, "responses", responses, "prompt", prompt,
-        "endpoint",url,"intent",automatic);
+        "endpoint",url,"intent",automatic,"replies",replies);
     HttpURLConnection h = (HttpURLConnection) new URL(request.getString("url")).openConnection();
     try {
       h.setConnectTimeout(automatic ? 8000 : 15000);
@@ -200,6 +204,10 @@ final class Models {
       JSONObject payload = request.getJSONObject("body");
       try (OutputStream out = h.getOutputStream()) {
         out.write(payload.toString().getBytes("UTF-8"));
+      }
+      if((h.getResponseCode()==400||h.getResponseCode()==422)&&replies&&(payload.has("format")||payload.has("response_format"))){
+        h.disconnect();
+        return request(id,model,responses,prompt,automatic,expected,false);
       }
       if (h.getResponseCode() != 200)
         throw new IOException(

@@ -196,3 +196,34 @@ fn compose_only_sends_after_confirmation() {
         json!(["confirmed", ["send", "test", "Hello"]])
     );
 }
+
+#[test]
+fn suggestions_patch_the_editor_without_sending() {
+    let result = ui(
+        json!(["suggest_replies"]),
+        json!({"to":"4155550102"}),
+        json!({}),
+        json!([["Sure", "Maybe"]]),
+    );
+    assert_eq!(result["calls"], json!([["generate", "4155550102", ""]]));
+    assert_eq!(
+        button_action(&result["view"]["effects"], "Sure"),
+        Some(json!(["set", "body", "Sure"]))
+    );
+}
+#[test]
+fn wizard_starts_a_read_only_test() {
+    let check = ui(
+        json!(["check50"]),
+        json!({}),
+        json!({"read":true}),
+        json!([]),
+    );
+    assert!(check["view"]["effects"]
+        .to_string()
+        .contains("wizardReport"));
+    assert_eq!(
+        button_action(&event(json!(["welcome"])), "Next · Check 50 messages"),
+        Some(json!(["check50"]))
+    );
+}

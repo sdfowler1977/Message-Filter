@@ -74,8 +74,8 @@ final class Smart {
     if (id < 0) return;
     int past = prior == null ? -1 : prior ? 1 : 0;
     String binding=Models.autoRoute().isEmpty() ? "" : get("routeId");
-    db.execSQL("INSERT OR REPLACE INTO decisions(message_id,past,intent,pending,route) VALUES(?,?,'',?,?)",
-        new Object[]{id,past,result.optBoolean("review") ? 1 : 0,binding});
+    db.execSQL("INSERT OR REPLACE INTO decisions(message_id,past,intent,pending,route,protected) VALUES(?,?,'',?,?,?)",
+        new Object[]{id,past,result.optBoolean("review") ? 1 : 0,binding,result.optBoolean("protected")?1:0});
   }
 
   static void drain(Context context) {

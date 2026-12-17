@@ -1,6 +1,6 @@
 [package]
 name="filter"
-version="1.7.1"
+version="2.0.0"
 edition="2021"
 [lib]
 crate-type=["cdylib","rlib"]

@@ -36,8 +36,17 @@ impl Peer {
             }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(
-                json!({"tools":[{"name":"filter","description":"Classify an SMS, check call rules, get help or preview rules on supplied messages. No phone access.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["classify","areas","call","help","batch","preview","validate","learn","suggest","proposal","prompt"]},"number":{"type":"string"},"message":{"type":"array"},"rows":{"type":"array"},"rules":{"type":"array"},"question":{"type":"string"},"rule":{"type":"array"},"attack":{"type":"boolean"}}}}]}),
+                json!({"tools":[{"name":"draft_reply","description":"Prepare a reply prompt or validate reply options. No sending.","inputSchema":{"type":"object","required":["rows"],"properties":{"rows":{"type":"array"},"goal":{"type":"string"},"remote":{"type":"boolean"},"answer":{"type":"string"}}}},{"name":"filter","description":"Classify an SMS, check call rules, get help or preview rules on supplied messages. No phone access.","inputSchema":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["classify","areas","call","help","batch","preview","validate","learn","suggest","proposal","prompt"]},"number":{"type":"string"},"message":{"type":"array"},"rows":{"type":"array"},"rules":{"type":"array"},"question":{"type":"string"},"rule":{"type":"array"},"attack":{"type":"boolean"}}}}]}),
             ),
+            "tools/call" if p["name"] == "draft_reply" => {
+                let mut req = p["arguments"].clone();
+                if !req.is_object() {
+                    return Err("Missing arguments".into());
+                }
+                req["op"] = json!("draft_reply");
+                let result = run(&req)?;
+                Ok(json!({"content":[{"type":"text","text":result.to_string()}]}))
+            }
             "tools/call" if p["name"] == "filter" => {
                 let r = run(&p["arguments"]);
                 let failed = r.is_err();

@@ -1,3 +1,49 @@
+# Spam Denied 2.0 verification
+
+[Spam-Denied-2.0.apk](distribution/Spam-Denied-2.0.apk) uses package local.filter, version 2.0.0, version code 11. [Install and migration](README.md).
+
+## Build checks
+
+- 66 Rust tests passed, plus two Rust packager tests. The packager reads the distribution APK and checks both native libraries for expected exports and UI strings.
+- APK signature verified with v3. ZIP integrity and 16 KB alignment passed.
+- Certificate SHA-256 is `96d1d9a891ed12d9bf2e95ecf30b90b532785b93c5b66ac063dcc8d4421267b8`.
+- APK SHA-256 is `6b447d27502e6d4bc83aee5d369d510f7e418a18f7618364b27e3982bf03f9be`.
+
+## Android runtime checks during development
+
+Android 10 x86-64 emulator with synthetic contacts, calls and SMS. These observations span successive 2.0 builds. No live telephone number or user conversation was used.
+
+| Test | Observation |
+| --- | --- |
+| Default roles | Android assigned both SMS and call screening to local.filter. The regular Android dialer stayed active. |
+| Incoming SMS | “See you tomorrow” reached the system provider. “Claim your prize now” stayed outside the system inbox. |
+| Local test | Step two counted one incoming message when one was available. |
+| Direct send | Entered text and confirmed from the native compose UI. Android reported type 2 (sent) in its SMS provider. |
+| Import | After clearing the test app’s private data, the inbox rebuilt from received and sent system records. |
+| Addresses | A 10-digit destination and its +1 reply appeared in the same thread. |
+| Contacts | Selected a synthetic contact from Android Contacts. The correct number populated the compose field. |
+| Call screening | Telecom bound local.filter.Screen. An unmatched call rang under normal settings. Under strict screening, Telecom attributed a rejected unknown 702 call to Spam Denied. |
+| Strict SMS | A normal-sounding 702 text appeared in private Junk and stayed out of the provider. A previously contacted number reached the inbox. |
+| Subscriptions | The Rust CLI processed downloaded FTC, Castle and FCC samples and returned 296,559, 1,000 and 22,273 distinct keys respectively. These are snapshot counts. Automated daily updates and device networking were not observed over a full day. |
+| Headless adapters | Both MCP tools/call and A2A message/send returned draft prompts using caller-supplied synthetic transcripts. |
+
+## Live model checks
+
+A separate loopback test server ran real Qwen2.5 Instruct models at 0.5B and 1.5B with synthetic conversations. No model or test endpoint is embedded in the app. The emulator used the model server connection under Background & models.
+
+- Suggestions returned three model-generated answers. Selecting one populated the editable SMS field. A system provider query showed no extra outgoing message.
+- An initial automatic attempt produced no observed send. A later 0.5B run produced a sent provider row, but the model repeated the incoming coffee question. The release checks recent text before automated dispatch and skips exact repeats even if case and punctuation differ. Models can still paraphrase a message, give a poor answer or invent a detail. Try Draft only first.
+- Switching that thread to Draft only with 1.5B produced an Android notification tagged draft and a Review draft button. The system provider contained the incoming question without an outgoing response.
+- On the final APK the 1.5B model received “What do you like to do for fun” and Android recorded “What kind of fun activities do you enjoy?” as sent about 20 seconds after receipt. That demonstrates the send path and the risk of a model paraphrasing a question instead of answering. An unrelated strict-area SMS stayed out of the provider and Telecom attributed the rejected call to Spam Denied.
+- On the same build, sending manually from the composer produced a type 2 provider row. Reopening the agent in that conversation showed Off.
+- Rust tests cover changed generation, manual cancellation, alert and short-code exclusions, backoff timing, three-response cap, privacy filtering and stale responses. The randomized delay starts after inference. A busy phone can take longer than 15 seconds overall.
+
+## Remaining external checks
+
+Real carrier delivery, carrier-specific MMS downloads, real caller-ID verification, physical ARM64 behavior, dual-SIM routing, paid number lookups, live OpenAI and Anthropic accounts, device AICore, reboot timing and a full day of list refresh remain unverified. Rust MMS tests cover multipart text and image offsets and malformed/truncated payloads. The release supports viewing and manual download. It does not send MMS or read Google RCS.
+
+## Historical checks for earlier packages
+
 # Spam Denied 1.7.0
 
 [Spam-Denied.apk](distribution/Spam-Denied.apk) updates the 1.6.0 test installation in place. Look for **Spam Denied** in the launcher. The package ID is `local.filter.test` and the version code is 9. The original `local.filter` installation and its data remain separate. SHA-256 is `245a6886da6f4e63df05780a150244b192e6f0b6637e1f9e5356f62ba2d6587f`.

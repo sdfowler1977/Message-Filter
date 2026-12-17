@@ -30,6 +30,11 @@ public final class Delivery extends BroadcastReceiver {
   }
 
   static void send(Context c, String number, String body) throws Exception {
+    synchronized(DispatchJob.class){DispatchJob.change(c,a("manual",number));sendNow(c,number,body);}
+  }
+  static void sendNow(Context c,String number,String body)throws Exception{
+    invoke("compose_check","number",number);
+    number=DispatchJob.norm(number);
     if (!primary(c)) throw new Exception("Choose Spam Denied as the SMS app to send directly");
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
@@ -60,7 +65,8 @@ public final class Delivery extends BroadcastReceiver {
             PendingIntent.getBroadcast(
                 c, 0, result, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
       }
-      sm.sendMultipartTextMessage(number, null, parts, callbacks, null);
+      if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),null);
+      else sm.sendMultipartTextMessage(number, null, parts, callbacks, null);
     } catch (Exception e) {
       finish(c, id, uri, false);
       throw e;
@@ -130,8 +136,7 @@ public final class Delivery extends BroadcastReceiver {
         receive(
             c,
             "Carrier",
-            "Multimedia notification received. This app cannot retrieve MMS attachments. Switch SMS"
-                + " apps and ask the sender to resend.",
+            "Multimedia message available. Open MMS attachments to download it over your carrier network.",
             t,
             "SMS",
             true);

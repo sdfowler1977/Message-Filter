@@ -8,6 +8,7 @@ fn selection(nav: &V, p: &V) -> (String, Vec<String>) {
         " FROM messages WHERE archived={}",
         u8::from(page == "Archive")
     );
+    sql.push_str(" AND id NOT IN (SELECT id FROM delivery)");
     let mut args = vec![];
     match page {
         "Junk" => sql.push_str(" AND category=4"),
@@ -50,7 +51,7 @@ impl Ui<'_> {
         let f = s(&self.nav["filter"]);
         let thread = !s(&self.nav["thread"]).is_empty();
         let searching = !s(&self.nav["search"]).is_empty();
-        let group = flag(&self.p["group"]);
+        let group = self.p["group"] != false;
         let mut n = vec![line(vec![
             if f.is_empty() {
                 link("Filters", "filters")
@@ -130,7 +131,9 @@ impl Ui<'_> {
                     String::new()
                 }
             );
-            let act = if copies > 1 {
+            let act = if copies > 1
+                || (group && matches!(source, "SMS" | "Sent") && self.nav["page"] != "Junk")
+            {
                 json!(["thread", from, source])
             } else {
                 json!(["view", m[8]])
@@ -219,7 +222,11 @@ impl Ui<'_> {
         let heading = if !s(&self.nav["thread"]).is_empty() {
             s(&self.nav["thread"])
         } else if page.is_empty() || page == "Inbox" {
-            "Spam Denied"
+            if flag(&self.p["primary"]) {
+                "Spam Denied"
+            } else {
+                "Companion mode"
+            }
         } else {
             &page
         };
@@ -245,10 +252,24 @@ impl Ui<'_> {
                 page == key || (page.is_empty() && key == "Inbox")
             ])
         });
-        let bottom = line(vec![
-            link("Test", "test"),
-            primary("Ask about filtering", json!(["ask"])),
-        ]);
+        let bottom = if num(&self.p["waiting"]) > 0 {
+            line(vec![
+                primary(format!("{} in review", self.p["waiting"]), json!(["queue"])),
+                link("Test", "test"),
+            ])
+        } else if !s(&self.nav["thread"]).is_empty()
+            && matches!(s(&self.nav["source"]), "SMS" | "Sent")
+        {
+            line(vec![
+                button("Reply", json!(["compose", self.nav["thread"]])),
+                button("AI agent", json!(["agent", self.nav["thread"]])),
+            ])
+        } else {
+            line(vec![
+                link("Test", "test"),
+                primary("Ask about filtering", json!(["ask"])),
+            ])
+        };
         self.out
             .push(json!(["screen", header, body, ["row", tabs], bottom]));
         Ok(())
@@ -265,7 +286,11 @@ impl Ui<'_> {
                 if source == "MMS" {
                     "Open messaging app"
                 } else {
-                    "Open conversation"
+                    if matches!(source, "SMS" | "Sent") {
+                        "Reply by SMS"
+                    } else {
+                        "Open conversation"
+                    }
                 },
                 json!(["open", source, m[0]]),
             ),
@@ -280,6 +305,9 @@ impl Ui<'_> {
             button("Suggest rule", json!(["suggest", m])),
             button("Ask about this message", json!(["ask", m])),
         ];
+        if source == "MMS" || m[0] == "Carrier" {
+            n.insert(3, link("MMS attachments", "media"))
+        }
         let automatic = flag(&self.p["auto"]) && source != "Sent";
         if automatic {
             n.push(output());
@@ -332,6 +360,9 @@ impl Ui<'_> {
                     link("Setup", "setup"),
                     link("New SMS", "compose"),
                     link("Default SMS app", "smsRole"),
+                    link("Delivery queue", "queue"),
+                    link("Call screening & spam lists", "calls"),
+                    link("MMS & attachments", "media"),
                 ],
             ),
             "nav" | "back" => {
@@ -365,7 +396,7 @@ impl Ui<'_> {
                     }
                     "group" => {
                         if s(&self.nav["thread"]).is_empty() {
-                            self.store(json!({"group":!flag(&self.p["group"])}))?;
+                            self.store(json!({"group":self.p["group"]==false}))?;
                         }
                         self.nav["thread"] = json!("");
                     }
@@ -451,7 +482,7 @@ impl Ui<'_> {
                 self.close(1);
                 self.refresh();
             }
-            "open" if matches!(s(&a[1]), "SMS" | "Sent") && flag(&self.p["primary"]) => {
+            "open" if matches!(s(&a[1]), "SMS" | "Sent") => {
                 self.inbox(&json!(["compose", a[2]]))?
             }
             "open" => {
@@ -461,12 +492,31 @@ impl Ui<'_> {
                 "New SMS",
                 vec![
                     field("to", "Phone number", s(&a[1]), "phone"),
+                    link("Choose from contacts", "contacts"),
+                    note(if flag(&self.p["primary"]) {
+                        "Direct SMS · tap a suggestion to edit before sending"
+                    } else {
+                        "Companion mode · choose Spam Denied as default to send here"
+                    }),
+                    line(vec![
+                        button("Suggest reply", task(json!(["suggest_replies"]))),
+                        link("AI agent", "agent"),
+                    ]),
+                    if !s(&self.p["connection"]).is_empty() {
+                        button(
+                            format!("Suggest via {} · masked", s(&self.p["connection"])),
+                            task(json!(["replyRemote", "", self.p["connection"]])),
+                        )
+                    } else {
+                        note("Suggestions use the on-device model.")
+                    },
+                    output(),
                     field("body", "Message", s(&a[2]), "text"),
                     primary(
                         if flag(&self.p["primary"]) {
                             "Review SMS"
                         } else {
-                            "Open SMS app"
+                            "Enable direct SMS"
                         },
                         json!(["reviewSms"]),
                     ),
@@ -478,7 +528,7 @@ impl Ui<'_> {
                 required(&to, "Enter a phone number")?;
                 required(&b, "Enter a message")?;
                 if !flag(&self.p["primary"]) {
-                    self.call(json!(["externalSms", to, b]))?;
+                    self.settings(&json!(["smsRole"]))?;
                 } else if !flag(&self.p["send"]) {
                     self.call(json!(["permission", "SEND_SMS", 22]))?;
                 } else {
@@ -491,7 +541,8 @@ impl Ui<'_> {
             }
             "send" => {
                 self.call(a.clone())?;
-                self.inbox(&json!(["nav", "Inbox"]))?;
+                self.close(1);
+                self.refresh();
             }
             _ => return Err("Unknown inbox action".into()),
         }
