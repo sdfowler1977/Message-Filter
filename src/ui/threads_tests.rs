@@ -863,3 +863,142 @@ fn the_setup_assistant_authors_automations_with_preview_and_undo() {
     let refused = effects_text(&bad.screen(json!(["assistantRun", "", "teleport"]), json!({}), json!({}), json!({})).unwrap());
     assert!(refused.contains("The automation is not valid") && refused.contains("unknown step type"), "{refused}");
 }
+
+#[test]
+fn bubble_entities_and_tap_actions_fire_maps_calendar_url_email_dial() {
+    let phone = Phone::new();
+    let now = 1_797_541_200_000i64; // 2026-12-17 16:00 EST
+    phone.text(ALICE, "Meet at 1600 Pennsylvania Ave NW tomorrow at 3pm or visit https://example.com or email bob@example.com or call 702-555-0199", now, "SMS", 0);
+    let view = phone.main(json!({"thread":ALICE,"source":"SMS"}), json!({"now":now,"zone":-300}));
+    let bubble = all(&view, "bubble")[0].clone();
+    let ents = bubble[8].as_array().unwrap();
+    let kinds: Vec<&str> = ents.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, vec!["address", "date", "url", "email", "phone"]);
+
+    phone.screen(json!(["entityTap", "address", "1600 Pennsylvania Ave NW", 0, 0, ""]), json!({}), json!({}), json!({})).unwrap();
+    phone.screen(json!(["entityTap", "date", "tomorrow at 3pm", 1797624000000i64, 1797627600000i64, "Meet"]), json!({}), json!({}), json!({})).unwrap();
+    phone.screen(json!(["entityTap", "url", "https://example.com", 0, 0, ""]), json!({}), json!({}), json!({})).unwrap();
+    phone.screen(json!(["entityTap", "email", "bob@example.com", 0, 0, ""]), json!({}), json!({}), json!({})).unwrap();
+    phone.screen(json!(["entityTap", "phone", "7025550199", 0, 0, ""]), json!({}), json!({}), json!({})).unwrap();
+
+    let calls = phone.calls.borrow();
+    assert!(calls.iter().any(|c| c[0] == "openMaps" && c[1] == "1600 Pennsylvania Ave NW"));
+    assert!(calls.iter().any(|c| c[0] == "openCalendarInsert" && c[2] == 1797624000000i64));
+    assert!(calls.iter().any(|c| c[0] == "openUrl" && c[1] == "https://example.com"));
+    assert!(calls.iter().any(|c| c[0] == "openEmail" && c[1] == "bob@example.com"));
+    assert!(calls.iter().any(|c| c[0] == "openDial" && c[1] == "7025550199"));
+}
+
+#[test]
+fn thread_parity_pin_archive_mute_unread_swipe_delete_and_group_rename() {
+    let phone = Phone::new();
+    phone.text(ALICE, "Older thread", 1000, "SMS", 0);
+    phone.text(BOB, "Newer thread", 2000, "SMS", 0);
+
+    // Pin Alice -> Alice sorts above newer Bob
+    phone.screen(json!(["pinThread", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    let list = phone.main(json!({}), json!({}));
+    let cards = all(&list, "card");
+    assert!(s(&cards[0][1]).contains(ALICE) && s(&cards[0][1]).contains("\u{1F4CC}"), "{cards:?}");
+
+    // Mute Alice -> mute badge appears
+    phone.screen(json!(["muteThread", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    let list = phone.main(json!({}), json!({}));
+    assert!(s(&all(&list, "card")[0][1]).contains("\u{1F507}"));
+
+    // Swipe left (default: archive) archives Bob -> disappears from Inbox, appears in Archive
+    phone.screen(json!(["swipeThread", BOB, "left"]), json!({}), json!({}), json!({})).unwrap();
+    let inbox = effects_text(&phone.main(json!({"page":"Inbox"}), json!({})));
+    assert!(!inbox.contains("Newer thread"));
+    let arch = effects_text(&phone.main(json!({"page":"Archive"}), json!({})));
+    assert!(arch.contains("Newer thread"));
+
+    // Mark unread toggle
+    phone.screen(json!(["toggleUnread", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT unread_mark FROM thread_meta WHERE thread_key=?", &json!([ALICE])), json!([[1]]));
+
+    // Group rename
+    phone.db.execute("INSERT INTO members VALUES(9,?),(9,?)", rusqlite::params![ALICE, BOB]).unwrap();
+    phone.screen(json!(["renameGroup", "group:9"]), json!({}), json!({}), json!({"groupName":"Weekend Crew"})).unwrap();
+    let gview = phone.main(json!({"thread":"group:9","source":"SMS"}), json!({}));
+    assert_eq!(gview[1][1], "Weekend Crew");
+
+    // Delete thread confirmed
+    phone.screen(json!(["deleteThreadConfirmed", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT count(*) FROM messages WHERE sender=?", &json!([ALICE])), json!([[0]]));
+}
+
+#[test]
+fn message_parity_star_forward_delete_drafts_scheduled_sends_and_search_filters() {
+    let phone = Phone::new();
+    let id1 = phone.text(ALICE, "Check https://example.com", 1000, "SMS", 0);
+    let id2 = phone.text(BOB, "Plain text", 2000, "SMS", 0);
+
+    // Star id1 & filter by Starred
+    phone.screen(json!(["starMessage", id1]), json!({"thread":ALICE,"source":"SMS","selected":id1}), json!({}), json!({})).unwrap();
+    let starred = effects_text(&phone.main(json!({"filter":"Starred"}), json!({})));
+    assert!(starred.contains("Check https://example.com") && !starred.contains("Plain text"));
+
+    // Search filter Links
+    let links = effects_text(&phone.main(json!({"searchFilter":"Links"}), json!({})));
+    assert!(links.contains("Check https://example.com") && !links.contains("Plain text"));
+
+    // Forward id1 to Bob
+    phone.screen(json!(["forwardSend", "Check https://example.com"]), json!({}), json!({"send":true}), json!({"forwardTo":BOB})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "send" && c[1] == BOB && c[2] == "Check https://example.com"));
+
+    // Persistent draft shows in thread list
+    phone.screen(json!(["saveDraft", ALICE, "Half typed reply"]), json!({}), json!({}), json!({})).unwrap();
+    let list_txt = effects_text(&phone.main(json!({}), json!({})));
+    assert!(list_txt.contains("Draft: Half typed reply"), "{list_txt}");
+
+    // Schedule send -> shows in thread -> cancel works
+    let now = 1_797_541_200_000i64;
+    phone.screen(json!(["scheduleSave", ALICE, 15]), json!({}), json!({"now":now}), json!({"schedBody":"See you soon"})).unwrap();
+    let conv = effects_text(&phone.main(json!({"thread":ALICE,"source":"SMS"}), json!({"now":now})));
+    assert!(conv.contains("Scheduled (15m): See you soon"), "{conv}");
+    let sid = phone.sql("SELECT id FROM scheduled_sends WHERE status='pending'", &json!([]))[0][0].clone();
+    phone.screen(json!(["cancelScheduled", sid]), json!({}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT status FROM scheduled_sends WHERE id=?", &json!([sid])), json!([["canceled"]]));
+
+    // Delete single message confirmed
+    phone.screen(json!(["deleteMessageConfirmed", id2]), json!({}), json!({}), json!({})).unwrap();
+    assert_eq!(phone.sql("SELECT count(*) FROM messages WHERE id=?", &json!([id2])), json!([[0]]));
+}
+
+#[test]
+fn ai_reads_attached_pdf_text_and_c5_imports_pdf_into_kb() {
+    let phone = Phone::new();
+    let mid = phone.text(ALICE, "See attached quote", 1000, "MMS", 0);
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'quote.pdf','application/pdf','1.att','Roof repair estimate is $4,850',1000)",
+        rusqlite::params![mid],
+    ).unwrap();
+
+    // delivery::work generate builds AI prompt containing extracted PDF attachment text!
+    let req = json!({"action":["generate", ALICE, "Server"], "instructions":"", "sensitive":false});
+    let prompt = crate::ui::delivery::work(&req, &mut |cmd| {
+        if cmd[0] == "query" {
+            Ok(phone.sql(s(&cmd[1]), &cmd[2]))
+        } else {
+            Ok(json!(true))
+        }
+    }).unwrap();
+    assert!(prompt.to_string().contains("Roof repair estimate is $4,850"), "AI prompt should include attachment text: {prompt}");
+
+    // C5 KB import accepts extracted PDF text via autoKbFile
+    let pdf_b64 = "JVBERi0xLjQKMSAwIG9iaiA8PD4+CnN0cmVhbQpCVCAoV2Ugb3BlbiBhdCA4QU0gZGFpbHkpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKJSVFT0YK";
+    phone.screen(json!(["autoKbFile", "hours.pdf", pdf_b64, "application/pdf", true]), json!({}), json!({}), json!({})).unwrap();
+    let count = phone.sql("SELECT count(*) FROM kb WHERE source='hours.pdf'", &json!([]));
+    assert_eq!(count, json!([[1]]));
+}
+
+#[test]
+fn calendar_c12_lists_and_creates_events_or_degrades_gracefully() {
+    let phone = Phone::new();
+    let now = 1_797_541_200_000i64;
+    // When CalendarBridge returns permission error, screen degrades gracefully with Allow + Open Calendar fallback
+    let res = phone.screen(json!(["calendarScreen", ALICE]), json!({}), json!({"now":now}), json!({})).unwrap();
+    let txt = effects_text(&res);
+    assert!(txt.contains("Calendar") && txt.contains("Allow Calendar access") && txt.contains("Open Calendar app instead"), "{txt}");
+}
