@@ -51,7 +51,7 @@ impl Store<'_, '_> {
         let r = &rows[0];
         handle(
             &json!({"op":"reply_policy","number":key,"body":r[0],"category":r[1],"intent":r[2],"peer":r[3],"protected":r[4]!=0,
-    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"]}),
+    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":v["limit"]}),
         )
     }
     fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool) -> Result<V> {
@@ -87,7 +87,10 @@ impl Store<'_, '_> {
                     "UPDATE conversations SET draft='' WHERE phone=?",
                     json!([key]),
                 )?;
-                if self.plan(key, id, &cfg, v)?["allowed"] == true {
+                let plan = self.plan(key, id, &cfg, v)?;
+                if plan["allowed"] != true {
+                    (self.0)(json!(["aiNote", key, plan["reason"]]))?;
+                } else {
                     self.exec(
                         "INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)",
                         json!([key, id, v["now"], cfg[6]]),
@@ -114,8 +117,10 @@ impl Store<'_, '_> {
             return Ok(json!({"mode":cfg[0],"queued":false,"reason":"No unanswered incoming message"}));
         }
         let id = row[0].clone();
-        if self.plan(key, &id, &cfg, v)?["allowed"] != true {
-            return Ok(json!({"mode":cfg[0],"queued":false,"reason":"The latest message is not eligible"}));
+        let plan = self.plan(key, &id, &cfg, v)?;
+        if plan["allowed"] != true {
+            (self.0)(json!(["aiNote", key, plan["reason"]]))?;
+            return Ok(json!({"mode":cfg[0],"queued":false,"reason":plan["reason"]}));
         }
         self.exec(
             "INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)",

@@ -22,7 +22,7 @@ public class Incoming extends BroadcastReceiver {
                     c,
                     parts[0].getOriginatingAddress(),
                     b.toString(),
-                    parts[0].getTimestampMillis(),
+                    System.currentTimeMillis(), // arrival time, the same clock the system inbox and sent messages use
                     "SMS",
                     true,
                     deliver,

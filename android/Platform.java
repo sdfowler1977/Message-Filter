@@ -56,12 +56,14 @@ final class Platform {
       out.put("model"+id,get("model"+id));
     }
     for(String key:new String[]{"mode","source","device","last","serverUrl","preferred"})out.put(key,get(key));
-    for(Map.Entry<String,?> e:p.getAll().entrySet())if(e.getValue() instanceof Boolean)out.put(e.getKey(),e.getValue());
+    // Stored switches never shadow live status such as primary, send or read.
+    for(Map.Entry<String,?> e:p.getAll().entrySet())if(e.getValue() instanceof Boolean&&!out.has(e.getKey()))out.put(e.getKey(),e.getValue());
     out.put("waiting",android.database.DatabaseUtils.longForQuery(db,"SELECT count(*) FROM delivery",null));
     out.put("screening",c.getSystemService(RoleManager.class).isRoleHeld(RoleManager.ROLE_CALL_SCREENING));
     out.put("lastCall",get("lastCall"));
     out.put("battery",c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()));
     out.put("misses",p.getInt("misses",0));
+    out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
     return out;
   }
 

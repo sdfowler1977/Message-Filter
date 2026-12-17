@@ -156,7 +156,9 @@ class Core {
       String sender, String body, long stamp, String src, JSONObject decision, int seen, int arc)
       throws Exception {
     ContentValues v = new ContentValues();
-    v.put("sender", ("SMS".equals(src)||"Sent".equals(src))?DispatchJob.norm(sender):sender);
+    // MMS from a phone number joins the same conversation as that number's SMS.
+    boolean phone = "SMS".equals(src)||"Sent".equals(src)||("MMS".equals(src)&&sender.matches("[+0-9() .-]{7,}"));
+    v.put("sender", phone?DispatchJob.norm(sender):sender);
     v.put("body", body);
     v.put("stamp", stamp);
     v.put("source", src);

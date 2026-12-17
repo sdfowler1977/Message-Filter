@@ -440,3 +440,37 @@ fn the_conversation_shows_send_progress_like_a_texting_app() {
     let status: Vec<V> = all(&view, "bubble").iter().map(|b| b[6].clone()).collect();
     assert_eq!(status, vec![json!(""), json!("Not sent"), json!("Sent")]);
 }
+
+#[test]
+fn the_ai_says_why_it_skips_and_the_reply_limit_is_a_setting() {
+    let base = json!({"op":"reply_policy","mode":"AUTO_REPLY","number":"+17025550101","category":0,"latest":true,"now":1,"body":"Lunch tomorrow?","streak":3});
+    let paused = crate::phone::handle(&base).unwrap();
+    assert_eq!(paused["allowed"], false);
+    assert!(s(&paused["reason"]).starts_with("Paused: 3 replies"), "{paused}");
+    let mut unlimited = base.clone();
+    unlimited["limit"] = json!(0);
+    assert_eq!(crate::phone::handle(&unlimited).unwrap()["allowed"], true);
+    let mut code = base.clone();
+    code["streak"] = json!(0);
+    code["body"] = json!("Your verification code is 123456");
+    assert!(s(&crate::phone::handle(&code).unwrap()["reason"]).starts_with("Skipped:"));
+    let phone = Phone::new();
+    let limit = phone.screen(json!(["settingsGroup", "AI replies"]), json!({}), json!({"aiMaxReplies": 0}), json!({})).unwrap().to_string();
+    assert!(limit.contains("AI replies in a row: unlimited"), "{limit}");
+}
+
+#[test]
+fn a_blocked_area_code_spares_contacts_but_blocks_strangers() {
+    let rules = json!([["Area", "702", 4]]);
+    let text = |n: &str| crate::run(&json!({"op":"classify","message":[n,"Are we still on for lunch?"],"rules":rules})).unwrap();
+    let stranger = text("+17025550177");
+    assert_eq!(stranger["category"], 4);
+    let policy = |known: bool| crate::run(&json!({"op":"phone_policy","number":"+17025550101","known":known,"rules":rules})).unwrap();
+    let contact = crate::run(&json!({"op":"inbound","decision":text("+17025550101"),"policy":policy(true)})).unwrap();
+    assert_eq!(contact["category"], 0, "{contact}");
+    let unknown = crate::run(&json!({"op":"inbound","decision":stranger,"policy":policy(false)})).unwrap();
+    assert_eq!(unknown["category"], 4);
+    let call = |known: bool| policy(known)["action"].clone();
+    assert_eq!(call(false), "Reject");
+    assert_eq!(call(true), "Ring");
+}

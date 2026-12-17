@@ -269,6 +269,13 @@ impl Ui<'_> {
                     "AI replies" => vec![
                         note("Turn AI on inside a conversation with the AI button. Spam Denied does not have to be the default SMS app for AI replies."),
                         self.toggle("manualOverride", "Turn AI off when I reply myself", false),
+                        link(
+                            &match self.p["aiMaxReplies"].as_i64().unwrap_or(3) {
+                                0 => "AI replies in a row: unlimited".to_owned(),
+                                n => format!("AI replies in a row: {n}"),
+                            },
+                            "aiLimit",
+                        ),
                         link("Models", "models"),
                         link("Background & models", "background"),
                     ],
@@ -341,6 +348,19 @@ impl Ui<'_> {
                         json!(["requestRole"]),
                     );
                 }
+            }
+            "aiLimit" => self.show(
+                "AI replies in a row",
+                [1, 3, 5, 10, 0]
+                    .iter()
+                    .map(|n| button(if *n == 0 { "Unlimited".to_owned() } else { n.to_string() }, json!(["aiLimitSet", n])))
+                    .chain([note("After this many AI replies without a reply from you, the AI pauses and says so in the conversation.")])
+                    .collect(),
+            ),
+            "aiLimitSet" => {
+                self.store(json!({"aiMaxReplies": a[1]}))?;
+                self.close(1);
+                self.refresh();
             }
             "battery" => {
                 self.call(json!(["battery"]))?;

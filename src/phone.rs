@@ -20,20 +20,38 @@ fn sensitive(b: &str) -> bool {
     static S: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
     S.get_or_init(||Regex::new(r"(?i)\b(otp|pin|2fa|mfa|auth(?:entication)? code|passcode|password|verif(y|ication)|code|bank|fraud|debit|credit|card|payment|balance|transaction|transfer|withdrawal|security alert|suspicious activity|account|sign[ -]?in|login|do not share|opt[ -]?out|stop|unsubscribe|automated|do not reply|no.reply|[0-9]{4,8})\b").unwrap()).is_match(b)
 }
-fn eligible(v: &V) -> bool {
+// Why the AI will not answer this text, in words shown to the user.
+fn skip(v: &V) -> Option<&'static str> {
     let n = addr(s(&v["number"]));
-    n.starts_with('+')
+    if !(n.starts_with('+')
         && n[1..].bytes().all(|b| b.is_ascii_digit())
         && (9..=16).contains(&n.len())
-        && (!n.starts_with("+1") || digits(&n).is_some())
-        && !["intent", "peer"]
-            .iter()
-            .any(|k| matches!(s(&v[*k]), "SCAM" | "ALERT" | "PITCH"))
-        && v["protected"] != true
-        && v["category"] == 0
-        && !s(&v["body"]).trim().is_empty()
-        && !sensitive(s(&v["body"]))
-        && v["latest"] == true
+        && (!n.starts_with("+1") || digits(&n).is_some()))
+    {
+        return Some("short codes and business senders are not answered");
+    }
+    if ["intent", "peer"].iter().any(|k| matches!(s(&v[*k]), "SCAM" | "ALERT" | "PITCH")) {
+        return Some("the text looks like a scam, alert or sales pitch");
+    }
+    if v["protected"] == true {
+        return Some("it looks like a security code, bank or service notice");
+    }
+    if v["category"] != 0 {
+        return Some("only General texts are answered automatically");
+    }
+    if s(&v["body"]).trim().is_empty() {
+        return Some("the text is empty");
+    }
+    if sensitive(s(&v["body"])) {
+        return Some("the text mentions codes, accounts, payments or opt-out words");
+    }
+    if v["latest"] != true {
+        return Some("a newer message is already in the thread");
+    }
+    None
+}
+fn eligible(v: &V) -> bool {
+    skip(v).is_none()
 }
 fn route(v: &V) -> V {
     let n = s(&v["number"]);
@@ -103,6 +121,16 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
             if !m.is_object() {
                 return Err("Missing SMS decision".into());
             }
+            // A blocked area never sends a contact, or someone you have texted, to Junk.
+            let exempt = matches!(s(&v["policy"]["reason"]), "Contact or prior reply" | "Trusted number");
+            if exempt && s(&m["reason"]).contains(" · Block / Content: ") {
+                let name = s(&m["contentCategory"]).to_owned();
+                let c = crate::CATS.iter().position(|x| *x == name).unwrap_or(0);
+                m["category"] = json!(c);
+                m["name"] = json!(crate::CATS[c]);
+                m["locked"] = json!(false);
+                m["reason"] = json!(format!("Contact · area block skipped / {}", s(&m["reason"])));
+            }
             let risk = &v["policy"]["sms"];
             if risk == 2 || risk == 1 && m["category"] == 0 {
                 m["reason"] = json!(format!(
@@ -161,8 +189,18 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
         }
         "reply_policy" => {
             let auto = v["mode"] == "AUTO_REPLY";
-            let ok = eligible(v)
-                && (v["mode"] == "DRAFT_ONLY" || auto && v["streak"].as_i64().unwrap_or(3) < 3);
+            let limit = v["limit"].as_i64().unwrap_or(3);
+            let streak = v["streak"].as_i64().unwrap_or(0);
+            let reason = match skip(v) {
+                Some(why) => format!("Skipped: {why}"),
+                None if v["mode"] == "DRAFT_ONLY" => String::new(),
+                None if !auto => "AI is off for this conversation".to_owned(),
+                None if limit > 0 && streak >= limit => {
+                    format!("Paused: {limit} replies in a row. Reply yourself or raise the limit in AI settings")
+                }
+                None => String::new(),
+            };
+            let ok = reason.is_empty();
             let now = v["now"].as_i64().unwrap_or_default();
             let due = if auto {
                 now.saturating_add(
@@ -172,7 +210,7 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
             } else {
                 now
             };
-            Ok(json!({"allowed":ok,"auto":auto&&ok,"due":due}))
+            Ok(json!({"allowed":ok,"auto":auto&&ok,"due":due,"reason":reason}))
         }
         "draft_reply" => {
             let rows = v["rows"]
@@ -386,7 +424,7 @@ mod tests {
         let mut v = auto();
         assert_eq!(
             handle(&v).unwrap(),
-            json!({"allowed":true,"auto":true,"due":105000})
+            json!({"allowed":true,"auto":true,"due":105000,"reason":""})
         );
         v["jitter"] = json!(10000);
         assert_eq!(handle(&v).unwrap()["due"], 115000);
@@ -395,7 +433,7 @@ mod tests {
         v["mode"] = json!("DRAFT_ONLY");
         assert_eq!(
             handle(&v).unwrap(),
-            json!({"allowed":true,"auto":false,"due":100000})
+            json!({"allowed":true,"auto":false,"due":100000,"reason":""})
         );
     }
     #[test]
