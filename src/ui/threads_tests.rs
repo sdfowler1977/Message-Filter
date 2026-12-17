@@ -1000,5 +1000,5 @@ fn calendar_c12_lists_and_creates_events_or_degrades_gracefully() {
     // When CalendarBridge returns permission error, screen degrades gracefully with Allow + Open Calendar fallback
     let res = phone.screen(json!(["calendarScreen", ALICE]), json!({}), json!({"now":now}), json!({})).unwrap();
     let txt = effects_text(&res);
-    assert!(txt.contains("Calendar") && txt.contains("Allow Calendar access") && txt.contains("Open Calendar app instead"), "{txt}");
+    assert!(txt.contains("Calendar") && txt.contains("Allow Calendar read & write access") && txt.contains("Open Calendar app instead"), "{txt}");
 }

@@ -329,10 +329,12 @@ impl Ui<'_> {
             if starred {
                 status = if status.is_empty() { "★".into() } else { format!("★  {status}") };
             }
-            let chosen = self.nav["selected"] == m[8];
+            let sel_list = items(&self.nav["selectedList"]);
+            let chosen = self.nav["selected"] == m[8] || sel_list.iter().any(|x| x == &m[8]);
             let ents = crate::entities::detect_json(s(&m[1]), now, zone);
             let atts = att_map.remove(&mid).unwrap_or_default();
-            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred]));
+            let failed = out && s(&m[5]) == "Send failed";
+            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred, failed, m[8]]));
         }
         if let Ok(srows) = self.query("SELECT id,body,due FROM scheduled_sends WHERE phone=? AND status='pending' ORDER BY due", json!([who])) {
             for sr in items(&srows) {
@@ -408,7 +410,19 @@ impl Ui<'_> {
             page.clone()
         };
         let selected = self.nav["selected"].clone();
-        let header = if !thread.is_empty() && !selected.is_null() && selected != "" {
+        let sel_count = items(&self.nav["selectedList"]).len();
+        let header = if !thread.is_empty() && sel_count > 1 {
+            json!([
+                "header",
+                format!("{sel_count} selected"),
+                [
+                    ["back", "Clear selection", ["select", ""]],
+                    ["star", "Star all", ["batchStar"]],
+                    ["delete", "Delete all", ["batchDelete"]],
+                    ["info", "Archive all", ["batchArchive"]]
+                ]
+            ])
+        } else if !thread.is_empty() && !selected.is_null() && selected != "" {
             json!([
                 "header",
                 "1 selected",
@@ -575,8 +589,9 @@ impl Ui<'_> {
             "main" => return self.main_view(),
             "back" => {
                 self.close(255);
-                if !self.nav["selected"].is_null() && self.nav["selected"] != "" {
+                if (!self.nav["selected"].is_null() && self.nav["selected"] != "") || !items(&self.nav["selectedList"]).is_empty() {
                     self.nav["selected"] = json!("");
+                    self.nav["selectedList"] = json!([]);
                 } else if !s(&self.nav["thread"]).is_empty() {
                     self.nav["thread"] = json!("");
                     self.nav["source"] = json!("");
@@ -841,7 +856,22 @@ impl Ui<'_> {
                 self.inbox(&json!(["thread", crate::phone::addr(&raw), "SMS"]))?;
             }
             "select" => {
-                self.nav["selected"] = if self.nav["selected"] == a[1] { json!("") } else { a[1].clone() };
+                if a[1].is_null() || a[1] == "" {
+                    self.nav["selected"] = json!("");
+                    self.nav["selectedList"] = json!([]);
+                } else {
+                    let mut list: Vec<V> = items(&self.nav["selectedList"]).to_vec();
+                    if list.is_empty() && !self.nav["selected"].is_null() && self.nav["selected"] != "" {
+                        list.push(self.nav["selected"].clone());
+                    }
+                    if let Some(pos) = list.iter().position(|x| x == &a[1]) {
+                        list.remove(pos);
+                    } else {
+                        list.push(a[1].clone());
+                    }
+                    self.nav["selected"] = list.first().cloned().unwrap_or_else(|| json!(""));
+                    self.nav["selectedList"] = V::Array(list);
+                }
                 self.refresh();
             }
             "copyMessage" | "speak" => {

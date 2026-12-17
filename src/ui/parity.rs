@@ -301,11 +301,14 @@ impl Ui<'_> {
                 self.show(
                     "Attach or schedule",
                     vec![
-                        primary("File or document (PDF, DOCX, photo, video…)", json!(["attachAny"])),
+                        primary("File or document (PDF, DOCX, XLSX, photo, video…)", json!(["attachAny"])),
+                        button("Take photo (Camera)", json!(["takePhoto"])),
                         button("Record voice note", json!(["recordVoice"])),
                         button("Share contact", json!(["pickContact"])),
-                        button("Share location pin", json!(["shareLocation", thread])),
+                        button("Share GPS location", json!(["shareGpsLocation", thread])),
+                        button("Share address pin", json!(["shareLocation", thread])),
                         button("Schedule send", json!(["schedulePrompt", thread])),
+                        button("Media, files & links", json!(["threadMedia", thread])),
                         button("Calendar (check / create event)", json!(["calendarScreen", thread])),
                     ],
                 );
@@ -343,7 +346,9 @@ impl Ui<'_> {
                     b' ' => "+".to_string(),
                     _ => format!("%{b:02X}"),
                 }).collect();
-                let text = format!("{q}\nhttps://maps.google.com/?q={enc}");
+                let link_txt = format!("{q}\nhttps://maps.google.com/?q={enc}");
+                let existing = self.query("SELECT draft FROM conversations WHERE phone=?", json!([thread])).ok().and_then(|r| r[0][0].as_str().map(String::from)).unwrap_or_default();
+                let text = if existing.trim().is_empty() { link_txt } else { format!("{}\n{link_txt}", existing.trim_end()) };
                 self.exec("INSERT OR IGNORE INTO conversations(phone) VALUES(?)", json!([thread]))?;
                 self.exec("UPDATE conversations SET draft=? WHERE phone=?", json!([text, thread]))?;
                 self.close(1);
@@ -358,7 +363,17 @@ impl Ui<'_> {
                         let start_ms = a[3].as_i64().unwrap_or(0);
                         let end_ms = a[4].as_i64().unwrap_or(start_ms + 3_600_000);
                         let snippet = s(&a[5]);
-                        self.call(json!(["openCalendarInsert", snippet, start_ms, end_ms]))?;
+                        let now = self.p["now"].as_i64().unwrap_or(0);
+                        let zone = self.p["zone"].as_i64().unwrap_or(0);
+                        let ents = crate::entities::detect(snippet, now, zone);
+                        let loc = ents.iter().find(|e| e.kind == "address").map(|e| e.value.clone()).unwrap_or_default();
+                        let clean_title: String = snippet.lines().next().unwrap_or(snippet).split("http").next().unwrap_or(snippet).trim().chars().take(60).collect();
+                        let title = if clean_title.is_empty() { "Event".to_string() } else { clean_title };
+                        self.call(json!(["openCalendarInsert", title, start_ms, end_ms, loc]))?;
+                    }
+                    "otp" => {
+                        self.call(json!(["copy", value]))?;
+                        self.toast(&format!("Copied code {value}"));
                     }
                     "url" => { self.call(json!(["openUrl", value]))?; }
                     "email" => { self.call(json!(["openEmail", value]))?; }
@@ -386,15 +401,23 @@ impl Ui<'_> {
             "calendarScreen" => {
                 let thread = s(&a[1]).to_owned();
                 let now = self.p["now"].as_i64().unwrap_or(0);
-                let end = now + 7 * 86_400_000;
-                let evs = self.call(json!(["calendarList", now, end])).unwrap_or_else(|_| json!({"ok":false,"error":"Calendar permission needed"}));
+                let day_end = now + 86_400_000;
+                let week_end = now + 7 * 86_400_000;
+                let fb = self.call(json!(["calendarFreeBusy", now, day_end])).unwrap_or_else(|_| json!({"ok":false,"error":"Calendar permission needed"}));
+                let evs = self.call(json!(["calendarList", now, week_end])).unwrap_or_else(|_| json!({"ok":false,"error":"Calendar permission needed"}));
                 let mut n = vec![
                     note("C12 Calendar integration: check availability and create events via Android's CalendarContract."),
                 ];
-                if evs["ok"] == true {
+                if fb["ok"] == true && evs["ok"] == true {
+                    let busy_24h = num(&fb["busyCount"]);
+                    n.push(accent(if busy_24h == 0 {
+                        "Next 24h availability: Free (0 events)".to_string()
+                    } else {
+                        format!("Next 24h availability: Busy ({busy_24h} event(s))")
+                    }));
                     let list = items(&evs["events"]);
                     if list.is_empty() {
-                        n.push(accent("No upcoming events in the next 7 days (you are free)."));
+                        n.push(note("No upcoming events in the next 7 days."));
                     } else {
                         n.push(label(format!("{} upcoming event(s) in the next 7 days", list.len()), 15, "ink"));
                         for e in list.iter().take(12) {
@@ -407,10 +430,133 @@ impl Ui<'_> {
                     n.push(primary("Create calendar event", json!(["calendarCreateSave", thread])));
                 } else {
                     n.push(note(s(&evs["error"])));
-                    n.push(primary("Allow Calendar access", json!(["permission", "READ_CALENDAR", 51])));
-                    n.push(button("Open Calendar app instead", json!(["openCalendarInsert", "New event", now + 3_600_000, now + 7_200_000])));
+                    n.push(primary("Allow Calendar read & write access", json!(["permissionCalendar"])));
+                    n.push(button("Open Calendar app instead", json!(["openCalendarInsert", "New event", now + 3_600_000, now + 7_200_000, ""])));
                 }
                 self.show("Calendar", n);
+            }
+            "permissionCalendar" => {
+                self.call(json!(["permissionCalendar"]))?;
+            }
+            "retryMessage" => {
+                let id = &a[1];
+                let rows = self.query("SELECT sender,body,thread FROM messages WHERE id=?", json!([id]))?;
+                if let Some(r) = items(&rows).first() {
+                    let sender = s(&r[0]).to_owned();
+                    let body = s(&r[1]).to_owned();
+                    let tid = num(&r[2]);
+                    self.exec("DELETE FROM messages WHERE id=?", json!([id]))?;
+                    if tid > 0 && self.members(tid).map(|m| m.len() > 1).unwrap_or(false) {
+                        let mems = self.members(tid)?;
+                        self.call(json!(["sendMms", mems, body, tid]))?;
+                    } else {
+                        self.call(json!(["send", sender, body]))?;
+                    }
+                    self.toast("Retrying send…");
+                    self.refresh();
+                }
+            }
+            "batchStar" => {
+                let ids: Vec<V> = items(&self.nav["selectedList"]).to_vec();
+                for id in &ids {
+                    self.exec("UPDATE messages SET starred=CASE WHEN starred=0 THEN 1 ELSE 0 END WHERE id=?", json!([id]))?;
+                }
+                self.nav["selected"] = json!("");
+                self.nav["selectedList"] = json!([]);
+                self.toast(&format!("Updated {} message(s)", ids.len()));
+                self.refresh();
+            }
+            "batchArchive" => {
+                let ids: Vec<V> = items(&self.nav["selectedList"]).to_vec();
+                for id in &ids {
+                    self.exec("UPDATE messages SET archived=1 WHERE id=?", json!([id]))?;
+                }
+                self.nav["selected"] = json!("");
+                self.nav["selectedList"] = json!([]);
+                self.toast(&format!("Archived {} message(s)", ids.len()));
+                self.refresh();
+            }
+            "batchDelete" => {
+                let count = items(&self.nav["selectedList"]).len();
+                self.confirm(
+                    &format!("Delete {count} selected messages?"),
+                    "These messages will be permanently removed from Spam Denied.",
+                    json!(["batchDeleteConfirmed"]),
+                );
+            }
+            "batchDeleteConfirmed" => {
+                let ids: Vec<V> = items(&self.nav["selectedList"]).to_vec();
+                for id in &ids {
+                    self.exec("DELETE FROM attachments WHERE message_id=?", json!([id]))?;
+                    self.exec("DELETE FROM messages WHERE id=?", json!([id]))?;
+                }
+                self.nav["selected"] = json!("");
+                self.nav["selectedList"] = json!([]);
+                self.close(2);
+                self.toast(&format!("Deleted {} message(s)", ids.len()));
+                self.refresh();
+            }
+            "threadMedia" => {
+                let thread = s(&a[1]).to_owned();
+                let mut n = vec![note("Photos, files and links shared in this conversation.")];
+                let att_sql = if let Some(tid) = thread.strip_prefix("group:").and_then(|x| x.parse::<i64>().ok()) {
+                    ("SELECT a.name,a.mime,a.path,a.text FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.thread=? ORDER BY a.id DESC LIMIT 50", json!([tid]))
+                } else {
+                    ("SELECT a.name,a.mime,a.path,a.text FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.sender=? ORDER BY a.id DESC LIMIT 50", json!([thread]))
+                };
+                if let Ok(rows) = self.query(att_sql.0, att_sql.1) {
+                    if !items(&rows).is_empty() {
+                        n.push(label("Files & media", 16, "ink"));
+                        for r in items(&rows) {
+                            let label_txt = format!("{} ({})", s(&r[0]), s(&r[1]));
+                            n.push(button(label_txt, json!(["openAttachment", r[2], r[1]])));
+                        }
+                    }
+                }
+                let link_sql = if let Some(tid) = thread.strip_prefix("group:").and_then(|x| x.parse::<i64>().ok()) {
+                    ("SELECT body FROM messages WHERE thread=? AND (instr(lower(body),'http://')>0 OR instr(lower(body),'https://')>0 OR instr(lower(body),'www.')>0) ORDER BY stamp DESC LIMIT 30", json!([tid]))
+                } else {
+                    ("SELECT body FROM messages WHERE sender=? AND (instr(lower(body),'http://')>0 OR instr(lower(body),'https://')>0 OR instr(lower(body),'www.')>0) ORDER BY stamp DESC LIMIT 30", json!([thread]))
+                };
+                if let Ok(rows) = self.query(link_sql.0, link_sql.1) {
+                    let mut links = vec![];
+                    for r in items(&rows) {
+                        for e in crate::entities::detect(s(&r[0]), 0, 0) {
+                            if e.kind == "url" { links.push(e.value); }
+                        }
+                    }
+                    if !links.is_empty() {
+                        n.push(label("Links", 16, "ink"));
+                        for u in links.iter().take(25) {
+                            n.push(button(u, json!(["openUrl", u])));
+                        }
+                    }
+                }
+                if n.len() == 1 {
+                    n.push(note("No media, files or links in this conversation yet."));
+                }
+                self.show("Media, files & links", n);
+            }
+            "openAttachment" => {
+                self.call(json!(["openAttachment", a[1], a[2]]))?;
+            }
+            "openUrl" => {
+                self.call(json!(["openUrl", a[1]]))?;
+            }
+            "takePhoto" => {
+                self.close(1);
+                self.call(json!(["takePhoto"]))?;
+            }
+            "shareGpsLocation" => {
+                let thread = s(&a[1]).to_owned();
+                self.close(1);
+                self.call(json!(["shareGpsLocation", thread]))?;
+            }
+            "selectSim" => {
+                let sid = num(&a[1]);
+                self.store(json!({"defaultSim": sid}))?;
+                self.toast("Default SIM updated");
+                self.refresh();
             }
             "calendarCreateSave" => {
                 let thread = s(&a[1]).to_owned();

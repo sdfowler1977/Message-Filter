@@ -202,7 +202,9 @@ impl Ui<'_> {
             | "swipeThread" | "renameGroup" | "starMessage" | "deleteMessage" | "deleteMessageConfirmed"
             | "forwardMessage" | "forwardSend" | "saveDraft" | "schedulePrompt" | "scheduleSave" | "cancelScheduled"
             | "attachMenu" | "attachAny" | "recordVoice" | "pickContact" | "shareLocation" | "shareLocationInsert"
-            | "entityTap" | "playAudio" | "searchFilter" | "swipeSetting" | "calendarScreen" | "calendarCreateSave" => self.parity(a)?,
+            | "entityTap" | "playAudio" | "searchFilter" | "swipeSetting" | "calendarScreen" | "calendarCreateSave"
+            | "permissionCalendar" | "retryMessage" | "batchStar" | "batchArchive" | "batchDelete" | "batchDeleteConfirmed"
+            | "threadMedia" | "openAttachment" | "openUrl" | "takePhoto" | "shareGpsLocation" | "selectSim" => self.parity(a)?,
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
             | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,

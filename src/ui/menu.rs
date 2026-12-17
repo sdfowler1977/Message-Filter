@@ -180,6 +180,9 @@ impl Ui<'_> {
                         row("Message", m, json!(["threadGroup", "Message"])),
                         row("AI", ai, json!(["threadGroup", "AI"])),
                         row("Automations", "Follow-ups, takeover and what automations remember".into(), json!(["autoThread", thread])),
+                        row("Media, files & links", "Photos, documents and links in this conversation".into(), json!(["threadMedia", thread])),
+                        button("Calendar (C12 availability & events)", json!(["calendarScreen", thread])),
+                        group_node,
                         button("Reset all to global", json!(["threadReset"])),
                     ],
                 );
@@ -245,6 +248,7 @@ impl Ui<'_> {
                         json!(["button", "Privacy", ["settingsGroup", "Privacy"], false]),
                         json!(["button", "Conversation list", ["settingsGroup", "Conversation list"], false]),
                         button("Archived conversations", json!(["nav", "Archive"])),
+                        button("Calendar (C12 availability & events)", json!(["calendarScreen", ""])),
                         json!(["button", "Default app & access", ["settingsGroup", "Default app & access"], false]),
                         json!(["button", "Data & diagnostics", ["settingsGroup", "Data & diagnostics"], false]),
                     ],
@@ -257,10 +261,34 @@ impl Ui<'_> {
                         self.toggle("privacyScreen", "Block screenshots and screen recording", false),
                         note("Off by default. Turn on to hide Spam Denied from screenshots, screen recording and the recent apps preview."),
                     ],
-                    "Conversation list" => vec![
-                        self.toggle("group", "Group messages into conversations", true),
-                        note("Off shows every message on its own row."),
-                    ],
+                    "Conversation list" => {
+                        let swipe_opts = ["Archive", "Delete", "Mark read/unread", "Pin", "Off"];
+                        let swipe_vals = ["archive", "delete", "unread", "pin", "none"];
+                        let sl = swipe_vals.iter().position(|x| *x == self.p["swipeLeft"].as_str().unwrap_or("archive")).unwrap_or(0);
+                        let sr = swipe_vals.iter().position(|x| *x == self.p["swipeRight"].as_str().unwrap_or("unread")).unwrap_or(2);
+                        let mut v = vec![
+                            self.toggle("group", "Group messages into conversations", true),
+                            note("Off shows every message on its own row."),
+                            self.toggle("deliveryReports", "Request SMS delivery reports", false),
+                            note("Swipe left on a conversation"),
+                            choose("swipeLeft", &swipe_opts, sl),
+                            button("Save swipe left", json!(["swipeSetting", "swipeLeft"])),
+                            note("Swipe right on a conversation"),
+                            choose("swipeRight", &swipe_opts, sr),
+                            button("Save swipe right", json!(["swipeSetting", "swipeRight"])),
+                        ];
+                        let sims = items(&self.p["sims"]);
+                        if sims.len() > 1 {
+                            v.push(note("Default SIM for outgoing SMS"));
+                            let cur_sub = num(&self.p["defaultSim"]);
+                            for sim in sims {
+                                let sid = num(&sim["id"]);
+                                let lbl = format!("{}{}", s(&sim["name"]), if sid == cur_sub { " (active)" } else { "" });
+                                v.push(button(lbl, json!(["selectSim", sid])));
+                            }
+                        }
+                        v
+                    },
                     "Default app & access" => vec![
                         link("What works with and without default", "capabilities"),
                         link("Default SMS app", "smsRole"),
