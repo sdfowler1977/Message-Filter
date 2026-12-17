@@ -602,8 +602,8 @@ impl Rt<'_, '_> {
     /// C5: import a txt, md or csv file into the knowledge base.
     pub fn import_kb(&mut self, name: &str, text: &str) -> R<usize> {
         let lower = name.to_lowercase();
-        if ![".txt", ".md", ".csv", ".markdown", ".pdf", ".docx"].iter().any(|x| lower.ends_with(x)) {
-            return Err("Knowledge files can be .pdf, .docx, .txt, .md or .csv".into());
+        if ![".txt", ".md", ".csv", ".markdown", ".pdf", ".docx", ".xlsx", ".pptx", ".odt", ".rtf", ".eml"].iter().any(|x| lower.ends_with(x)) {
+            return Err("Knowledge files can be .pdf, .docx, .xlsx, .pptx, .odt, .rtf, .eml, .txt, .md or .csv".into());
         }
         if text.trim().is_empty() {
             return Err("No readable text found in knowledge file".into());

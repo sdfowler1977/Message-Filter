@@ -4,7 +4,7 @@ use super::*;
 use crate::phone::{addr, handle};
 const THREAD:&str="SELECT role,CASE WHEN att IS NOT NULL AND length(att)>0 THEN body || char(10) || att ELSE body END FROM (SELECT CASE WHEN m.source IN ('SMS','MMS') THEN 'INCOMING' ELSE 'OUTGOING' END role,m.body,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) AS att,m.stamp,m.id FROM messages m WHERE m.sender=? AND (m.source IN ('SMS','MMS') OR (m.source='Sent' AND m.reason='Sent to network')) AND m.category<>4 AND m.archived=0 AND m.id NOT IN (SELECT id FROM delivery) ORDER BY m.stamp DESC,m.id DESC LIMIT 10) ORDER BY stamp,id";
 const CONFIG:&str="SELECT ai_takeover_mode,ai_persona_prompt,route,streak,last_auto,draft,generation FROM conversations WHERE phone=?";
-const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source='SMS' AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
+const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source IN ('SMS','MMS') AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','MMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
 fn fresh_reply(options: &V, recent: &V) -> Result<V> {
     let normalize = |text: &str| {
         text.to_lowercase()
@@ -140,11 +140,11 @@ impl Store<'_, '_> {
             return Ok(json!({"mode":"OFF","queued":false}));
         }
         let latest = self.query(
-            "SELECT id,source FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1",
+            "SELECT id,source FROM messages WHERE sender=? AND source IN ('SMS','MMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1",
             json!([key]),
         )?;
         let row = &latest[0];
-        if !row.is_array() || row[1] != "SMS" {
+        if !row.is_array() || (row[1] != "SMS" && row[1] != "MMS") {
             return Ok(json!({"mode":cfg[0],"queued":false,"reason":"No unanswered incoming message"}));
         }
         let id = row[0].clone();
@@ -259,6 +259,20 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
             }
         }
         "step" => return db.step(&r[1], v, &r[2]),
+        "rearmScheduled" => {
+            let smin = db.query("SELECT min(due) FROM scheduled_sends WHERE status='pending'", json!([]))?;
+            let emin = db.query("SELECT min(due) FROM engine_timers WHERE state='pending'", json!([]))?;
+            let due = match (smin[0][0].as_i64(), emin[0][0].as_i64()) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+            if let Some(t) = due {
+                let _ = (db.0)(json!(["engineTimer", t]));
+            }
+            return Ok(json!({"armed": due.is_some(), "due": due}));
+        }
         "engine" | "engineTimers" | "engineProposal" | "engineCommand" => {
             let mut rt = crate::engine::store::Rt { host: &mut *db.0, prefs: if v["engine"].is_object() { v["engine"].clone() } else { json!({}) }, now: v["now"].as_i64().unwrap_or(0), zone: v["zone"].as_i64().unwrap_or(0), seed: v["jitter"].as_u64().unwrap_or(1) };
             return match s(&r[0]) {
@@ -273,8 +287,21 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                         let tid = row[2].as_i64().unwrap_or(0);
                         let body = s(&row[3]).to_owned();
                         let sub = row[4].as_i64().unwrap_or(-1);
-                        let _ = (rt.host)(json!(["exec", "UPDATE scheduled_sends SET status='sent' WHERE id=?", [sid]]));
-                        let _ = (rt.host)(json!(["engineSend", {"channel":"sms","source":"SMS","to":phone,"key":phone,"text":body,"sub":sub,"thread":tid,"sender":phone}]));
+                        let send_res = if let Some(gt) = phone.strip_prefix("group:").and_then(|x| x.parse::<i64>().ok()) {
+                            let mrows = (rt.host)(json!(["query", "SELECT number FROM members WHERE thread=? ORDER BY number", [gt]]))?;
+                            let to: Vec<String> = items(&mrows).iter().map(|m| s(&m[0]).to_owned()).collect();
+                            if to.is_empty() {
+                                Err("Group has no members".to_string())
+                            } else {
+                                (rt.host)(json!(["sendMms", to, body, gt]))
+                            }
+                        } else {
+                            (rt.host)(json!(["engineSend", {"channel":"sms","source":"SMS","to":phone,"key":phone,"text":body,"sub":sub,"thread":tid,"sender":phone}]))
+                        };
+                        match send_res {
+                            Ok(_) => { let _ = (rt.host)(json!(["exec", "UPDATE scheduled_sends SET status='sent',error='' WHERE id=?", [sid]])); }
+                            Err(e) => { let _ = (rt.host)(json!(["exec", "UPDATE scheduled_sends SET status='failed',error=? WHERE id=?", [e, sid]])); }
+                        }
                     }
                     let next = (rt.host)(json!(["query", "SELECT min(due) FROM scheduled_sends WHERE status='pending'", []]))?;
                     if let Some(t) = next[0][0].as_i64() {

@@ -496,7 +496,15 @@ Classify, quarantine or deliver, then per-conversation AI", json!(["autoBuiltin"
             }
             "autoKbFile" => {
                 let name = s(&a[1]).to_string();
-                let count = self.rt(|rt| rt.import_kb(&name, s(&a[2])))?;
+                let raw = s(&a[2]).to_string();
+                let mime = s(&a[3]).to_string();
+                let text = if a[4] == true {
+                    let bytes = crate::docs::decode_base64(&raw)?;
+                    crate::docs::extract_document(&name, &mime, &bytes)?
+                } else {
+                    raw
+                };
+                let count = self.rt(|rt| rt.import_kb(&name, &text))?;
                 self.toast(&format!("Imported {count} entries from {name}"));
                 self.close(1);
                 self.automations(&json!(["autoKb"]))?;

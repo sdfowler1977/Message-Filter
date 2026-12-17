@@ -78,37 +78,52 @@ fn multipart(b: &[u8], mut p: usize) -> Option<V> {
         let n = uint(b, &mut p)?;
         let start = p.checked_add(h)?;
         let end = start.checked_add(n)?;
-        let m = media(b.get(p..start)?, &mut 0)?;
+        let hdr = b.get(p..start)?;
+        let mut hp = 0usize;
+        let m = media(hdr, &mut hp)?;
+        let mut fname = String::new();
+        // Extract Content-Location (0x8e) filename if present in part headers
+        if let Some(loc_pos) = hdr[hp..].iter().position(|&x| x == 0x8e) {
+            let rest = &hdr[hp + loc_pos + 1..];
+            let end_n = rest.iter().position(|&x| x == 0).unwrap_or(rest.len());
+            fname = String::from_utf8_lossy(&rest[..end_n]).to_string();
+        }
         let bytes = b.get(start..end)?;
         if m == "text/plain" {
             parts.push(json!([
                 m,
                 start,
                 n,
-                String::from_utf8_lossy(&bytes[..n.min(20000)])
+                String::from_utf8_lossy(&bytes[..n.min(20000)]),
+                fname
             ]));
-        } else if matches!(
-            m.as_str(),
-            "image/gif"
-                | "image/png"
-                | "image/jpeg"
-                | "image/webp"
-                | "image/heic"
-                | "video/mp4"
-                | "audio/amr"
-                | "audio/mpeg"
-                | "audio/mp4"
-                | "video/3gpp"
-                | "application/pdf"
-                | "text/x-vcard"
-        ) {
-            parts.push(json!([m, start, n, ""]));
+        } else if m != "application/smil" && m.contains('/') {
+            parts.push(json!([m, start, n, "", fname]));
         }
         p = end;
     }
     (p == b.len() && !parts.is_empty()).then(|| json!(parts))
 }
+fn parse_from(b: &[u8]) -> Option<String> {
+    for i in 2..b.len().min(4096) {
+        if b[i] == 0x89 && i + 2 < b.len() {
+            let vlen = b[i + 1] as usize;
+            if vlen >= 2 && b[i + 2] == 0x80 && i + 2 + vlen <= b.len() {
+                let raw = &b[i + 3..i + 2 + vlen];
+                let end = raw.iter().position(|&x| x == 0).unwrap_or(raw.len());
+                if let Ok(s) = std::str::from_utf8(&raw[..end]) {
+                    let clean = s.split("/TYPE=").next().unwrap_or(s).trim();
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 fn parse(b: &[u8]) -> Option<V> {
+    let from = parse_from(b).unwrap_or_default();
     if b.starts_with(&[0x8c, 0x82]) {
         for (i, &tag) in b.iter().enumerate().take(8192) {
             if tag != 0x83 {
@@ -123,14 +138,14 @@ fn parse(b: &[u8]) -> Option<V> {
                 && s.bytes().all(|x| x.is_ascii_graphic())
                 && !s.contains('@')
             {
-                return Some(json!({"location":s}));
+                return Some(json!({"location":s,"from":from}));
             }
         }
     } else if b.starts_with(&[0x8c, 0x84]) {
         for (i, &tag) in b.iter().enumerate().take(65536).skip(2) {
             if tag == 0x84 {
                 if let Some(parts) = multipart(b, i + 1) {
-                    return Some(json!({"parts":parts}));
+                    return Some(json!({"parts":parts,"from":from}));
                 }
             }
         }
@@ -162,7 +177,9 @@ pub(crate) fn encode(spec: &V, data: &[u8]) -> Result<Vec<u8>, String> {
     }
     let text = s(&spec["text"]);
     let kind = s(&spec["type"]);
-    if text.trim().is_empty() && data.is_empty() {
+    let orig_name = s(&spec["name"]);
+    let extra_parts = spec["parts"].as_array().cloned().unwrap_or_default();
+    if text.trim().is_empty() && data.is_empty() && extra_parts.is_empty() {
         return Err("Type a message or attach a file".into());
     }
     if !data.is_empty() && (kind.is_empty() || !kind.bytes().all(|b| b.is_ascii_graphic()) || !kind.contains('/')) {
@@ -177,20 +194,37 @@ pub(crate) fn encode(spec: &V, data: &[u8]) -> Result<Vec<u8>, String> {
         cstr(&format!("{n}/TYPE=PLMN"), &mut b);
     }
     b.extend([0x86, 0x81, 0x90, 0x81, 0x84, 0xa3]);
-    let mut parts: Vec<(Vec<u8>, &[u8])> = vec![];
+    let mut parts: Vec<(Vec<u8>, Vec<u8>)> = vec![];
     if !text.is_empty() {
         let mut h = vec![0x03, 0x83, 0x81, 0xea, 0x8e];
         cstr("text.txt", &mut h);
-        parts.push((h, text.as_bytes()));
+        parts.push((h, text.as_bytes().to_vec()));
     }
+    let safe_name = |raw: &str, mime: &str| -> String {
+        let clean: String = raw.chars().filter(|c| c.is_ascii_graphic() && *c != '/' && *c != '\\').take(64).collect();
+        if !clean.is_empty() { return clean; }
+        let ext: String = mime.rsplit('/').next().unwrap_or("bin").chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+        format!("attachment.{ext}")
+    };
     if !data.is_empty() {
         let mut h = vec![];
         cstr(kind, &mut h);
-        let ext = kind.rsplit('/').next().unwrap_or("bin");
         h.push(0x8e);
-        let ext: String = ext.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
-        cstr(&format!("attachment.{ext}"), &mut h);
-        parts.push((h, data));
+        cstr(&safe_name(orig_name, kind), &mut h);
+        parts.push((h, data.to_vec()));
+    }
+    for ep in &extra_parts {
+        let ek = s(&ep["type"]);
+        if ek.is_empty() || !ek.contains('/') { continue; }
+        if let Ok(eb) = crate::docs::decode_base64(s(&ep["data"])) {
+            if !eb.is_empty() {
+                let mut h = vec![];
+                cstr(ek, &mut h);
+                h.push(0x8e);
+                cstr(&safe_name(s(&ep["name"]), ek), &mut h);
+                parts.push((h, eb));
+            }
+        }
     }
     uintvar(parts.len(), &mut b);
     for (h, d) in parts {

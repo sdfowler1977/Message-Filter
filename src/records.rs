@@ -67,7 +67,10 @@ pub(super) fn schema(v: &V) -> V {
         "CREATE TABLE IF NOT EXISTS scheduled_sends(id INTEGER PRIMARY KEY AUTOINCREMENT,phone TEXT NOT NULL,thread INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,due INTEGER NOT NULL,sub INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL)",
         "CREATE INDEX IF NOT EXISTS sched_due ON scheduled_sends(status,due)",
     ]);
-    json!({"version":version.max(8),"statements":sql})
+    if version < 9 {
+        sql.push("ALTER TABLE scheduled_sends ADD COLUMN error TEXT NOT NULL DEFAULT ''");
+    }
+    json!({"version":version.max(9),"statements":sql})
 }
 
 fn settings(p: &V) -> V {
