@@ -3,7 +3,9 @@ mod audit;
 mod background;
 mod intent;
 mod learning;
+pub mod docs;
 mod engine;
+pub mod entities;
 #[cfg(any(target_os = "android", test))]
 mod mms;
 mod outcome;
