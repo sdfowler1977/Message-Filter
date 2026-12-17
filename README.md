@@ -2,7 +2,7 @@
 
 [Spam-Denied-0.01.002.apk](distribution/Spam-Denied-0.01.002.apk) · [Verification](TESTING.md) · [Android boundary](review/rust-boundary.md) · [Store copy](STORE.md)
 
-Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations and outgoing MMS are unavailable here.** Keep an appropriate app for those services.
+Spam Denied filters SMS and screens incoming calls on Android 10 and later, on ARM64 and x86-64. It can be your default SMS app while your regular Phone app remains the dialer. **Google RCS conversations are unavailable here.** Outgoing picture and group MMS work when Spam Denied is the default SMS app (carrier MMSC required). Keep an appropriate app for RCS.
 
 ## Install and set up
 

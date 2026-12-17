@@ -1,6 +1,6 @@
 # Spam Denied engineering rules
 
-Follow the maintainer’s [R1–R21 review instructions](https://github.com/sdfowler1977/RLLM/blob/main/AGENTS.md) for this project. Keep decisions and product behavior in Rust, including native screen definitions, events, validation, classification, review and data formats. Use the same product code for command-line and mobile workflows.
+Follow the maintainer’s [R1–R22 review instructions](https://github.com/sdfowler1977/RLLM/blob/main/AGENTS.md) for this project. Keep decisions and product behavior in Rust, including native screen definitions, events, validation, classification, review and data formats. Use the same product code for command-line and mobile workflows.
 
 Android framework components and managed SDK calls belong in the platform adapters. Document the exact contract for changes to the adapters, the Rust alternative evaluated, the behavior preserved and how to remove the dependency when the platform permits. See [the boundary review](review/rust-1.7.md).
 

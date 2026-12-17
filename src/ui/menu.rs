@@ -47,7 +47,7 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Optional: hide numbers, links and emails from AI models on other computers · privacy mask", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
-    ("Models · Queen, on-device, providers", "AI", "models", ""),
+    ("Models · configured model, on-device, providers", "AI", "models", ""),
     ("Background & models", "AI", "background", ""),
     ("Ask Spam Denied", "AI", "ask", ""),
 ];

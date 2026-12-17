@@ -2,7 +2,7 @@
 
 Filter SMS and screen unwanted calls with rules you control.
 
-**Google RCS chats and outgoing MMS are unavailable.** Spam Denied sends and receives SMS. It can open supported MMS attachments and request manual carrier downloads. Availability varies by device and carrier.
+**Google RCS chats are unavailable.** Spam Denied sends and receives SMS and, as the default SMS app, picture and group MMS. It can open supported MMS attachments and request manual carrier downloads. Availability varies by device and carrier.
 
 Select Spam Denied as your default SMS app to keep unwanted texts out of the system inbox. Recover held texts from Junk. Bring in existing sent and received SMS and pick recipients from your contacts. Review a local sample before choosing your filters.
 

@@ -1,4 +1,4 @@
-//! AI setup assistant: the user describes what they want in plain words, Queen turns it
+//! AI setup assistant: the user describes what they want in plain words, the configured model turns it
 //! into actions from a fixed list, and the user previews, applies and can undo them.
 //! The model never writes settings itself; every action is checked against SETTINGS.
 use super::*;
@@ -197,7 +197,7 @@ Automations", s(&f["name"]), now.join(" → ")),
         }
         Ok(old)
     }
-    /// Plain-words fallback when Queen is unreachable: area code blocks and a few switches.
+    /// Plain-words fallback when the configured model is unreachable: area code blocks and a few switches.
     fn understand_locally(text: &str) -> V {
         let t = text.to_lowercase();
         let mut actions = vec![];
@@ -262,7 +262,7 @@ The user is in the {} settings.\nRequest: {}",
             "assistantPlan" => {
                 let want = s(&self.fields["want"]).trim().to_owned();
                 required(&want, "Describe what you want to set up")?;
-                self.result(vec![note("Working it out with Queen…")]);
+                self.result(vec![note("Working it out with the configured model…")]);
                 self.out.push(task(json!(["assistantRun", a[1], want])));
             }
             "assistantRun" => {
@@ -276,8 +276,8 @@ The user is in the {} settings.\nRequest: {}",
                     .zip(text.rfind('}'))
                     .and_then(|(i, j)| serde_json::from_str::<V>(&text[i..=j]).ok());
                 let (plan, source) = match parsed {
-                    Some(p) => (p, "Queen"),
-                    None => (Self::understand_locally(&want), "offline (Queen unavailable)"),
+                    Some(p) => (p, "the configured model"),
+                    None => (Self::understand_locally(&want), "offline (model unavailable)"),
                 };
                 let mut ok = vec![];
                 let mut n = vec![];
