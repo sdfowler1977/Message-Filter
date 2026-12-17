@@ -28,6 +28,61 @@ public class Panel extends Activity {
   LinearLayout root;
   String pw="",textAction="",textOut="";
   // Automation knowledge files and packages: the user picks the file, Rust reads the text.
+  android.media.MediaRecorder voiceRec;
+  String voiceFile="";
+  android.media.MediaPlayer audioPlayer;
+  void pickDoc(String action){
+    textAction=action;
+    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+      .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"application/pdf","application/vnd.openxmlformats-officedocument.wordprocessingml.document","text/*","application/json","text/csv","text/markdown","*/*"}),52);
+  }
+  void attachAny(){
+    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),47);
+  }
+  void pickContactForChat(){
+    startActivityForResult(new Intent(Intent.ACTION_PICK,ContactsContract.CommonDataKinds.Phone.CONTENT_URI),53);
+  }
+  void recordVoice()throws Exception{
+    if(voiceRec!=null){
+      try{voiceRec.stop();voiceRec.release();}catch(Exception ignored){}
+      voiceRec=null;
+      String f=voiceFile;voiceFile="";
+      if(!f.isEmpty()){
+        p.edit().putString("attachFile",f).putString("attachType","audio/mp4").putString("attachName","voice-note.m4a").apply();
+        toast("Voice note attached");
+        show();
+      }
+      return;
+    }
+    if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+      requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},54);
+      toast("Allow microphone permission, then tap Record voice note again");
+      return;
+    }
+    voiceFile=System.currentTimeMillis()+".m4a";
+    java.io.File out=MediaFiles.file(this,voiceFile);
+    voiceRec=new android.media.MediaRecorder();
+    voiceRec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC);
+    voiceRec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4);
+    voiceRec.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC);
+    voiceRec.setOutputFile(out.getAbsolutePath());
+    voiceRec.prepare();
+    voiceRec.start();
+    toast("Recording voice note… tap Record voice note again to attach");
+  }
+  void playAudio(String file){
+    try{
+      if(audioPlayer!=null){audioPlayer.stop();audioPlayer.release();audioPlayer=null;toast("Stopped");return;}
+      java.io.File f=MediaFiles.file(this,file);
+      if(!f.exists()){toast("Audio file unavailable");return;}
+      audioPlayer=new android.media.MediaPlayer();
+      audioPlayer.setDataSource(f.getAbsolutePath());
+      audioPlayer.setOnCompletionListener(mp->{mp.release();audioPlayer=null;});
+      audioPlayer.prepare();
+      audioPlayer.start();
+      toast("Playing voice note");
+    }catch(Exception e){toast("Could not play audio: "+e.getMessage());}
+  }
   void pickText(String action){
     textAction=action;
     startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -641,6 +696,21 @@ public class Panel extends Activity {
         card.addView(line);card.addView(single(n.getString(4),14,SOFT,false));
         TextView time=single(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(5)))+"   ·   "+n.getString(6),11,SOFT,false);
         time.setPadding(dp(8),0,dp(8),dp(3));card.addView(time);
+        String swipeKey=n.optString(8,"");
+        if(!swipeKey.isEmpty()){
+          final float[] down=new float[2];
+          card.setOnTouchListener((v,ev)->{
+            if(ev.getAction()==MotionEvent.ACTION_DOWN){down[0]=ev.getX();down[1]=ev.getY();}
+            else if(ev.getAction()==MotionEvent.ACTION_UP){
+              float dx=ev.getX()-down[0],dy=ev.getY()-down[1];
+              if(Math.abs(dx)>dp(90)&&Math.abs(dx)>Math.abs(dy)*2){
+                safe(()->event(f,a("swipeThread",swipeKey,dx<0?"left":"right")));
+                return true;
+              }
+            }
+            return false;
+          });
+        }
         card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));return card;}
       case "more":{
         TextView t=label("Loading more…",12,SOFT);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));
@@ -655,7 +725,64 @@ public class Panel extends Activity {
         if(n.optBoolean(7)){bg.setStroke(dp(3),AQUA);b.setAlpha(.85f);}
         b.setBackground(bg);
         int max=(int)(getResources().getDisplayMetrics().widthPixels*0.78);
-        TextView body=label(name,16,Color.WHITE);body.setMaxWidth(max);b.addView(body);
+        JSONArray ents=n.optJSONArray(8);
+        TextView body=label(name,16,Color.WHITE);body.setMaxWidth(max);
+        if(ents!=null&&ents.length()>0){
+          android.text.SpannableStringBuilder sb=new android.text.SpannableStringBuilder(name);
+          for(int ei=0;ei<ents.length();ei++){
+            JSONObject en=ents.optJSONObject(ei);if(en==null)continue;
+            String etxt=en.optString("text","");
+            int st=name.indexOf(etxt);if(st<0||etxt.isEmpty())continue;
+            int ed=Math.min(name.length(),st+etxt.length());
+            final String ek=en.optString("kind"),ev=en.optString("value");
+            final long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
+            sb.setSpan(new android.text.style.ClickableSpan(){
+              public void onClick(View vw){safe(()->event(f,a("entityTap",ek,ev,es,ee,name)));}
+              public void updateDrawState(android.text.TextPaint ds){super.updateDrawState(ds);ds.setColor(AQUA);ds.setUnderlineText(true);}
+            },st,ed,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+          }
+          body.setText(sb);
+          body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
+        }
+        b.addView(body);
+        if(ents!=null&&ents.length()>0){
+          LinearLayout chips=box(true);
+          for(int ei=0;ei<ents.length();ei++){
+            JSONObject en=ents.optJSONObject(ei);if(en==null)continue;
+            String ek=en.optString("kind"),ev=en.optString("value");
+            long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
+            if("address".equals(ek)||"date".equals(ek)){
+              TextView chip=label("address".equals(ek)?"Open in Maps":"Add to Calendar",12,BG);
+              chip.setBackground(surface(AQUA,12));chip.setPadding(dp(10),dp(4),dp(10),dp(4));
+              chip.setOnClickListener(vw->safe(()->event(f,a("entityTap",ek,ev,es,ee,name))));
+              LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-2,-2);clp.setMargins(0,dp(4),dp(6),0);
+              chips.addView(chip,clp);
+            }
+          }
+          if(chips.getChildCount()>0)b.addView(chips);
+        }
+        JSONArray atts=n.optJSONArray(9);
+        if(atts!=null&&atts.length()>0){
+          for(int ai=0;ai<atts.length();ai++){
+            JSONObject at=atts.optJSONObject(ai);if(at==null)continue;
+            String aname=at.optString("name","file"),amime=at.optString("mime",""),apath=at.optString("path",""),atxt=at.optString("text","");
+            if(amime.startsWith("audio/")){
+              TextView play=label("▶ Play voice note · "+aname,13,AQUA);
+              play.setPadding(0,dp(4),0,dp(2));
+              play.setOnClickListener(vw->safe(()->event(f,a("playAudio",apath))));
+              b.addView(play);
+              if(!atxt.isEmpty()){
+                TextView tr=label("Transcript: "+atxt,13,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
+              }
+            }else{
+              TextView doc=label("📄 "+aname,13,AQUA);doc.setPadding(0,dp(4),0,dp(2));b.addView(doc);
+              if(!atxt.isEmpty()){
+                String ex=atxt.length()>140?atxt.substring(0,140)+"…":atxt;
+                TextView tr=label(ex,12,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
+              }
+            }
+          }
+        }
         String status=n.optString(6);
         TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,out?0xccffffff:(n.getInt(4)==4?tint[4]:SOFT));
         b.addView(time);
@@ -669,8 +796,23 @@ public class Panel extends Activity {
         // keyboard are never lost when a new message arrives.
         String key=viewKey();
         if(composerField==null||!key.equals(composerKey)){
-          composerField=field(n.getString(2),"");composerField.setMaxLines(5);
+          String initDraft=n.optString(7,"");
+          String draftThread=n.optString(8,"");
+          composerField=field(n.getString(2),initDraft);composerField.setMaxLines(5);
           composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+          if(!draftThread.isEmpty()){
+            composerField.addTextChangedListener(new TextWatcher(){
+              public void beforeTextChanged(CharSequence s,int st,int c,int a){}
+              public void onTextChanged(CharSequence s,int st,int b,int c){}
+              public void afterTextChanged(Editable s){
+                String txt=s.toString();
+                try{
+                  db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{draftThread});
+                  db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,draftThread});
+                }catch(Exception ignored){}
+              }
+            });
+          }
           composerKey=key;
         }
         if(composerField.getParent()!=null)((ViewGroup)composerField.getParent()).removeView(composerField);
@@ -834,6 +976,35 @@ public class Panel extends Activity {
       });return;
     }
     if(k==44){show();return;}
+    if(k==52){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
+        Uri uri=data.getData();
+        String name=displayName(uri);
+        String mime=getContentResolver().getType(uri);if(mime==null)mime="application/octet-stream";
+        java.io.ByteArrayOutputStream buf=new java.io.ByteArrayOutputStream();
+        try(java.io.InputStream in=getContentResolver().openInputStream(uri)){
+          byte[] chunk=new byte[8192];int n;
+          while((n=in.read(chunk))>0){buf.write(chunk,0,n);if(buf.size()>5_000_000)throw new Exception("That file is larger than 5 MB");}
+        }
+        String b64=android.util.Base64.encodeToString(buf.toByteArray(),android.util.Base64.NO_WRAP);
+        event(top(),a(textAction,name,b64,mime,true));
+      });
+      return;
+    }
+    if(k==53){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
+        try(android.database.Cursor ct=getContentResolver().query(data.getData(),
+            new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
+          if(ct!=null&&ct.moveToFirst()&&composerField!=null){
+            String entry=ct.getString(0)+": "+ct.getString(1);
+            String cur=composerField.getText().toString();
+            composerField.setText(cur.isEmpty()?entry:cur+"\n"+entry);
+            composerField.setSelection(composerField.length());
+          }
+        }
+      });
+      return;
+    }
     if(k==48){
       if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
         Uri uri=data.getData();

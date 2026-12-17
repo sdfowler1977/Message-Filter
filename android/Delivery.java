@@ -87,8 +87,19 @@ public final class Delivery extends BroadcastReceiver {
             PendingIntent.getBroadcast(
                 c, 0, result, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
       }
-      if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),null);
-      else sm.sendMultipartTextMessage(number, null, parts, callbacks, null);
+      ArrayList<PendingIntent> deliveries = null;
+      if (p.getBoolean("deliveryReports", false)) {
+        deliveries = new ArrayList<>();
+        for (int i = 0; i < parts.size(); i++) {
+          Intent d = new Intent(c, Delivery.class)
+              .setData(Uri.parse("localfilter://delivered/" + id + "/" + i))
+              .putExtra("id", id)
+              .putExtra("delivery", true);
+          deliveries.add(PendingIntent.getBroadcast(c, 0, d, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
+        }
+      }
+      if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),deliveries==null?null:deliveries.get(0));
+      else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
     } catch (Exception e) {
       finish(c, id, uri, false);
       throw e;
@@ -130,6 +141,49 @@ public final class Delivery extends BroadcastReceiver {
     refresh(c);
   }
 
+  // Persist outgoing MMS into Android's content://mms so other SMS apps see sent MMS too.
+  static void writeMmsSent(Context c, JSONArray nums, String text, String name, String type, byte[] data, long thread, long now) {
+    if (!primary(c)) return;
+    ContentValues mms = new ContentValues();
+    mms.put("thread_id", thread);
+    mms.put("date", now / 1000);
+    mms.put("msg_box", 2); // MESSAGE_BOX_SENT
+    mms.put("read", 1);
+    mms.put("seen", 1);
+    mms.put("m_type", 128); // M-Send.req
+    mms.put("v", 18);
+    mms.put("ct_t", "application/vnd.wap.multipart.related");
+    Uri msgUri = c.getContentResolver().insert(Telephony.Mms.Sent.CONTENT_URI, mms);
+    if (msgUri == null) return;
+    long mid = ContentUris.parseId(msgUri);
+    for (int i = 0; i < nums.length(); i++) {
+      ContentValues addr = new ContentValues();
+      addr.put("address", nums.optString(i));
+      addr.put("type", 151); // PduHeaders.TO
+      addr.put("charset", 106);
+      c.getContentResolver().insert(Uri.parse("content://mms/" + mid + "/addr"), addr);
+    }
+    if (text != null && !text.isEmpty()) {
+      ContentValues tp = new ContentValues();
+      tp.put("ct", "text/plain");
+      tp.put("chset", 106);
+      tp.put("text", text);
+      c.getContentResolver().insert(Uri.parse("content://mms/" + mid + "/part"), tp);
+    }
+    if (data != null && data.length > 0) {
+      ContentValues bp = new ContentValues();
+      bp.put("ct", type == null || type.isEmpty() ? "application/octet-stream" : type);
+      bp.put("name", name == null || name.isEmpty() ? "attachment" : name);
+      bp.put("fn", name == null || name.isEmpty() ? "attachment" : name);
+      Uri partUri = c.getContentResolver().insert(Uri.parse("content://mms/" + mid + "/part"), bp);
+      if (partUri != null) {
+        try (java.io.OutputStream out = c.getContentResolver().openOutputStream(partUri)) {
+          if (out != null) out.write(data);
+        } catch (Exception ignored) {}
+      }
+    }
+  }
+
   static void finish(Context c, long id, Uri uri, boolean ok) {
     db.execSQL(
         "UPDATE messages SET reason=? WHERE id=?",
@@ -143,6 +197,13 @@ public final class Delivery extends BroadcastReceiver {
   public void onReceive(Context c, Intent data) {
     init(c);
     long id = data.getLongExtra("id", -1);
+    if (data.getBooleanExtra("delivery", false)) {
+      if (getResultCode() == Activity.RESULT_OK && id > 0) {
+        db.execSQL("UPDATE messages SET delivered=1 WHERE id=?", new Object[]{id});
+        refresh(c);
+      }
+      return;
+    }
     String key = "sent:" + id;
     try {
       int n = p.getInt(key, 0);

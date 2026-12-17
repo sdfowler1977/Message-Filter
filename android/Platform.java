@@ -267,7 +267,25 @@ final class Platform {
       case "listen":c.listen();break;
       case "attach":c.attach();break;
       case "pickText":c.pickText(r.getString(1));break;
+      case "pickDoc":c.pickDoc(r.getString(1));break;
       case "saveText":c.saveText(r.getString(1),r.getString(2));break;
+      case "attachAny":c.attachAny();break;
+      case "recordVoice":c.recordVoice();break;
+      case "pickContact":c.pickContactForChat();break;
+      case "playAudio":c.playAudio(r.getString(1));break;
+      case "openMaps":{
+        Uri geo=Uri.parse("geo:0,0?q="+Uri.encode(r.getString(1)));
+        Intent mi=new Intent(Intent.ACTION_VIEW,geo);
+        try{c.startActivity(mi);}catch(Exception e){c.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://maps.google.com/?q="+Uri.encode(r.getString(1)))));}
+        break;}
+      case "openCalendarInsert":CalendarBridge.openInsert(c,r.optString(1,""),r.optLong(2,0),r.optLong(3,0));break;
+      case "openUrl":c.startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(r.getString(1))));break;
+      case "openEmail":c.startActivity(new Intent(Intent.ACTION_SENDTO,Uri.parse("mailto:"+r.getString(1))));break;
+      case "openDial":c.startActivity(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:"+r.getString(1))));break;
+      case "calendarList":return CalendarBridge.list(c,r.optLong(1,0),r.optLong(2,0));
+      case "calendarFreeBusy":return CalendarBridge.freeBusy(c,r.optLong(1,0),r.optLong(2,0));
+      case "calendarCreate":return CalendarBridge.create(c,r.getString(1),r.optLong(2,0),r.optLong(3,0),r.optString(4,""),r.optString(5,""));
+      case "engineTimer":DispatchJob.engineAt(c,r.getLong(1));break;
       case "transcribe":{
         String key=r.getString(1);
         Uri audio=key.startsWith("part")?ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(key.substring(4))):MediaFiles.uri(c,key.substring(8));

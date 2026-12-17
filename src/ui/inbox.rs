@@ -182,6 +182,10 @@ impl Ui<'_> {
         }
         let senders = items(&rows).iter().map(|m| m[0].clone()).collect();
         let names = self.names(senders)?;
+        let meta_map = self.load_thread_meta();
+        let drafts = self.load_drafts();
+        let mut pinned_cards = vec![];
+        let mut normal_cards = vec![];
         for m in items(&rows) {
             let copies = num(&m[9]);
             let source = s(&m[4]);
@@ -189,11 +193,16 @@ impl Ui<'_> {
             let tid = num(&m[11]);
             let group_key = format!("group:{tid}");
             let is_group = group && tid > 0 && self.members(tid)?.len() > 1;
+            let tkey = if is_group { group_key.clone() } else { from.to_owned() };
+            let meta = meta_map.get(&tkey).cloned().unwrap_or_default();
             let title = if is_group { self.title_of(&group_key)? } else { String::new() };
             let who = if is_group { title.as_str() } else { names[from].as_str().filter(|x| !x.is_empty()).unwrap_or(from) };
+            let unread = m[6] == 0 || meta.unread_mark;
             let heading = format!(
-                "{}{}{}",
-                if m[6] == 0 { "\u{2022}  " } else { "" },
+                "{}{}{}{}{}",
+                if unread { "\u{2022}  " } else { "" },
+                if meta.pinned { "\u{1F4CC} " } else { "" },
+                if meta.muted { "\u{1F507} " } else { "" },
                 who,
                 if copies > 1 {
                     format!("  ({copies})")
@@ -208,17 +217,30 @@ impl Ui<'_> {
             } else {
                 json!(["view", m[8]])
             };
-            n.push(json!([
+            let preview = if let Some(d) = drafts.get(&tkey) {
+                json!(format!("Draft: {d}"))
+            } else {
+                m[1].clone()
+            };
+            let card = json!([
                 "card",
                 heading,
                 cat(&m[2]),
                 m[2],
-                m[1],
+                preview,
                 m[3],
                 if matches!(source, "SMS" | "Sent" | "MMS") { source.to_owned() } else { app_name(source) },
-                act
-            ]));
+                act,
+                tkey
+            ]);
+            if meta.pinned {
+                pinned_cards.push(card);
+            } else {
+                normal_cards.push(card);
+            }
         }
+        n.extend(pinned_cards);
+        n.extend(normal_cards);
         if total > limit {
             n.push(json!(["more", ["more"], "bottom"]));
         }
