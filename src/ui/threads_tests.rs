@@ -575,7 +575,7 @@ fn tapping_a_bubble_selects_it_and_details_are_a_header_action() {
     let view = phone.main(sel.clone(), json!({}));
     assert_eq!(view[1][1], "1 selected");
     let icons: Vec<V> = items(&view[1][2]).iter().map(|i| i[2][0].clone()).collect();
-    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("speak"), json!("reportSpam"), json!("view")]);
+    assert_eq!(icons, vec![json!("select"), json!("copyMessage"), json!("starMessage"), json!("forwardMessage"), json!("deleteMessage"), json!("reportSpam"), json!("view")]);
     phone.screen(json!(["copyMessage", id]), sel.clone(), json!({}), json!({})).unwrap();
     assert!(phone.calls.borrow().iter().any(|c| c[0] == "copy" && c[1] == "Copy me"));
     let back = phone.screen(json!(["back"]), sel, json!({}), json!({})).unwrap();

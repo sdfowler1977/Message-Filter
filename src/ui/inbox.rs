@@ -51,8 +51,19 @@ fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
     let f = s(&nav["filter"]);
     if f == "Unread" {
         sql.push_str(" AND seen=0");
+    } else if f == "Starred" {
+        sql.push_str(" AND starred=1");
     } else if let Some(i) = CATS.iter().position(|t| t == &f) {
         sql.push_str(&format!(" AND category={i}"));
+    }
+    match s(&nav["searchFilter"]) {
+        "Unread" => sql.push_str(" AND seen=0"),
+        "Starred" => sql.push_str(" AND starred=1"),
+        "Attachments" => sql.push_str(" AND (source='MMS' OR id IN (SELECT message_id FROM attachments))"),
+        "Links" => sql.push_str(" AND (instr(lower(body),'http://')>0 OR instr(lower(body),'https://')>0 OR instr(lower(body),'www.')>0)"),
+        "Known" => sql.push_str(" AND (sender IN (SELECT sender FROM messages WHERE source='Sent') OR sender IN (SELECT value FROM rules WHERE kind='Trust' AND enabled=1))"),
+        "Unknown" => sql.push_str(" AND sender NOT IN (SELECT sender FROM messages WHERE source='Sent') AND sender NOT IN (SELECT value FROM rules WHERE kind='Trust' AND enabled=1)"),
+        _ => (),
     }
     if !search.is_empty() {
         sql.push_str(" AND (instr(lower(sender),lower(?))>0 OR instr(lower(body),lower(?))>0 OR sender IN (SELECT value FROM json_each(?)))");
@@ -79,6 +90,10 @@ impl Ui<'_> {
     }
     /// What a conversation is called: the contact's name, or every member of a group.
     pub(super) fn title_of(&mut self, key: &str) -> Result<String> {
+        let meta = self.thread_meta_one(key);
+        if !meta.custom_name.is_empty() {
+            return Ok(meta.custom_name);
+        }
         if let Some(t) = key.strip_prefix("group:") {
             let members = self.members(t.parse().unwrap_or(0))?;
             let names = self.names(members.iter().map(|m| json!(m)).collect())?;
@@ -244,13 +259,34 @@ impl Ui<'_> {
         if total > limit {
             n.push(json!(["more", ["more"], "top"]));
         }
+        let now = self.p["now"].as_i64().unwrap_or(0);
+        let zone = self.p["zone"].as_i64().unwrap_or(0);
+        let mut att_map: std::collections::HashMap<i64, Vec<V>> = std::collections::HashMap::new();
+        let mut flags_map: std::collections::HashMap<i64, (bool, bool)> = std::collections::HashMap::new();
+        if !rows.is_empty() {
+            let ids: Vec<String> = rows.iter().map(|m| num(&m[8]).to_string()).collect();
+            let in_list = ids.join(",");
+            if let Ok(arows) = self.query(&format!("SELECT message_id,name,mime,path,text FROM attachments WHERE message_id IN ({in_list}) ORDER BY id"), json!([])) {
+                for ar in items(&arows) {
+                    att_map.entry(num(&ar[0])).or_default().push(json!({"name":ar[1],"mime":ar[2],"path":ar[3],"text":ar[4]}));
+                }
+            }
+            if let Ok(frows) = self.query(&format!("SELECT id,starred,delivered FROM messages WHERE id IN ({in_list})"), json!([])) {
+                for fr in items(&frows) {
+                    flags_map.insert(num(&fr[0]), (num(&fr[1]) != 0, num(&fr[2]) != 0));
+                }
+            }
+        }
         let last_out = rows.iter().rposition(|m| m[4] == "Sent");
         for (i, m) in rows.iter().enumerate() {
+            let mid = num(&m[8]);
+            let (starred, delivered) = flags_map.get(&mid).copied().unwrap_or((false, false));
             let out = m[4] == "Sent";
             let status = if out {
                 match s(&m[5]) {
                     "Sending" => "Sending…",
                     "Send failed" => "Not sent",
+                    _ if delivered => "Delivered",
                     _ if Some(i) == last_out => "Sent",
                     _ => "",
                 }
@@ -260,7 +296,7 @@ impl Ui<'_> {
                 ""
             };
             let from_app = !matches!(s(&m[4]), "SMS" | "Sent" | "MMS");
-            let status = if from_app {
+            let mut status = if from_app {
                 format!("via {}", app_name(s(&m[4])))
             } else if is_group && !out {
                 let n = s(&m[0]);
@@ -268,8 +304,22 @@ impl Ui<'_> {
             } else {
                 status.to_owned()
             };
+            if starred {
+                status = if status.is_empty() { "★".into() } else { format!("★  {status}") };
+            }
             let chosen = self.nav["selected"] == m[8];
-            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen]));
+            let ents = crate::entities::detect_json(s(&m[1]), now, zone);
+            let atts = att_map.remove(&mid).unwrap_or_default();
+            n.push(json!(["bubble", m[1], m[3], out, m[2], ["select", m[8]], status, chosen, ents, atts, starred]));
+        }
+        if let Ok(srows) = self.query("SELECT id,body,due FROM scheduled_sends WHERE phone=? AND status='pending' ORDER BY due", json!([who])) {
+            for sr in items(&srows) {
+                let mins = ((num(&sr[2]) - now).max(0) + 59_999) / 60_000;
+                n.push(line(vec![
+                    note(format!("Scheduled ({mins}m): {}", s(&sr[1]))),
+                    button("Cancel", json!(["cancelScheduled", sr[0]])),
+                ]));
+            }
         }
         if rows.is_empty() {
             n.push(note("No messages in this conversation yet"));
@@ -343,7 +393,9 @@ impl Ui<'_> {
                 [
                     ["back", "Clear selection", ["select", ""]],
                     ["copy", "Copy", ["copyMessage", selected]],
-                    ["speak", "Read aloud", ["speak", selected]],
+                    ["star", "Star", ["starMessage", selected]],
+                    ["forward", "Forward", ["forwardMessage", selected]],
+                    ["delete", "Delete", ["deleteMessage", selected]],
                     ["report", "Report spam", ["reportSpam", selected]],
                     ["info", "Details", ["view", selected]]
                 ]
@@ -362,7 +414,7 @@ impl Ui<'_> {
             "Stats" => self.stats()?,
             _ => self.messages()?,
         };
-        let tabs = ["Inbox", "Junk"].map(|key| {
+        let tabs = ["Inbox", "Junk", "Archive"].map(|key| {
             json!([
                 "tab",
                 key,
@@ -371,7 +423,15 @@ impl Ui<'_> {
             ])
         });
         let sms_thread = !thread.is_empty() && thread_source(&self.nav["source"]) == "SMS";
-        let composer = json!(["composer", "body", if thread.starts_with("group:") || !s(&self.p["attachName"]).is_empty() { "MMS message" } else { "Text message" }, ["quickSend", thread], ["listen"], ["attach"], self.p["attachName"]]);
+        let saved_draft = if !thread.is_empty() {
+            self.query("SELECT draft FROM conversations WHERE phone=?", json!([thread]))
+                .ok()
+                .and_then(|r| r[0][0].as_str().map(String::from))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let composer = json!(["composer", "body", if thread.starts_with("group:") || !s(&self.p["attachName"]).is_empty() { "MMS message" } else { "Text message" }, ["quickSend", thread], ["listen"], ["attach"], self.p["attachName"], saved_draft, thread]);
         let bottom = if thread.starts_with("group:") {
             json!(["stack", [output(), composer]])
         } else if sms_thread {
@@ -402,7 +462,7 @@ impl Ui<'_> {
         } else {
             line(vec![primary("Start chat", json!(["compose"]))])
         };
-        let tabs = if thread.is_empty() && matches!(page.as_str(), "" | "Inbox" | "Junk") { json!(["row", tabs]) } else { json!(["row", []]) };
+        let tabs = if thread.is_empty() && matches!(page.as_str(), "" | "Inbox" | "Junk" | "Archive") { json!(["row", tabs]) } else { json!(["row", []]) };
         self.out
             .push(json!(["screen", header, body, tabs, bottom]));
         Ok(())
@@ -449,6 +509,24 @@ impl Ui<'_> {
                 json!(["release", id, held[0][0]]),
             ));
         }
+        if let Ok(fr) = self.query("SELECT starred,delivered FROM messages WHERE id=?", json!([id])) {
+            let starred = num(&fr[0][0]) != 0;
+            let delivered = num(&fr[0][1]) != 0;
+            if source == "Sent" {
+                n.push(note(format!("Delivery: {}", if delivered { "Delivered" } else { s(&m[5]) })));
+            }
+            n.push(button(if starred { "Remove star" } else { "Star message" }, json!(["starMessage", id])));
+        }
+        if let Ok(ar) = self.query("SELECT name,mime,text FROM attachments WHERE message_id=?", json!([id])) {
+            for r in items(&ar) {
+                let preview: String = s(&r[2]).chars().take(160).collect();
+                n.push(note(format!("Attachment: {} ({}){}", s(&r[0]), s(&r[1]), if preview.is_empty() { String::new() } else { format!("
+{preview}") })));
+            }
+        }
+        n.push(button("Forward", json!(["forwardMessage", id])));
+        n.push(button("Read aloud", json!(["speak", id])));
+        n.push(button("Delete message", json!(["deleteMessage", id])));
         n.push(button(
             if m[7] == 1 { "Restore" } else { "Archive" },
             json!(["archive", id, m[7] != 1]),
@@ -789,7 +867,12 @@ impl Ui<'_> {
                 }
             }
             "attach" => {
-                self.call(json!(["attach"]))?;
+                let t = s(&self.nav["thread"]).to_owned();
+                if t.is_empty() {
+                    self.call(json!(["attach"]))?;
+                } else {
+                    self.parity(&json!(["attachMenu", t]))?;
+                }
             }
             "dropAttachment" => {
                 self.call(json!(["dropAttachment"]))?;
@@ -828,6 +911,7 @@ impl Ui<'_> {
                 } else {
                     self.call(json!(["send", to, b]))?;
                 }
+                let _ = self.exec("UPDATE conversations SET draft='' WHERE phone=?", json!([s(&a[1])]));
                 self.out.push(json!(["toEnd"]));
                 self.refresh();
             }

@@ -150,10 +150,32 @@ impl Ui<'_> {
             "settings" if !thread.is_empty() => {
                 let (f, m, ai) = self.thread_status(&thread)?;
                 let name = self.thread_name(&thread)?;
+                let tm = self.thread_meta_one(&thread);
+                let group_node = if thread.starts_with("group:") {
+                    let tid: i64 = thread.strip_prefix("group:").and_then(|x| x.parse().ok()).unwrap_or(0);
+                    let mems = self.members(tid).unwrap_or_default();
+                    json!(["stack", [
+                        note(format!("Group members ({}): {}", mems.len(), mems.join(", "))),
+                        field("groupName", "Custom group name", &tm.custom_name, "text"),
+                        primary("Save group name", json!(["renameGroup", thread]))
+                    ]])
+                } else {
+                    note("")
+                };
                 self.show(
                     &format!("{name} settings"),
                     vec![
                         note("These settings apply only to this conversation and override the global settings."),
+                        line(vec![
+                            button(if tm.pinned { "Unpin" } else { "Pin" }, json!(["pinThread", thread])),
+                            button(if tm.archived { "Unarchive" } else { "Archive" }, json!(["archiveThread", thread])),
+                            button(if tm.muted { "Unmute" } else { "Mute" }, json!(["muteThread", thread])),
+                        ]),
+                        line(vec![
+                            button("Mark unread / read", json!(["toggleUnread", thread])),
+                            button("Schedule send", json!(["schedulePrompt", thread])),
+                            button("Delete thread", json!(["deleteThread", thread])),
+                        ]),
                         row("Filter", f, json!(["threadGroup", "Filter"])),
                         row("Message", m, json!(["threadGroup", "Message"])),
                         row("AI", ai, json!(["threadGroup", "AI"])),

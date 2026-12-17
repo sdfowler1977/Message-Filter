@@ -12,6 +12,7 @@ mod flows;
 mod history;
 mod inbox;
 mod menu;
+mod parity;
 mod setup;
 #[cfg(target_os = "android")]
 mod jni;
@@ -194,9 +195,14 @@ impl Ui<'_> {
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
             x if x.starts_with("auto") && x != "autoReply" => self.automations(a)?,
             "automations" => self.automations(a)?,
-            "pickKb" => {
-                self.call(json!(["pickText", "autoKbFile"]))?;
+            "pickKb" | "pickDoc" => {
+                self.call(json!(["pickDoc", if s(&a[1]).is_empty() { "autoKbFile" } else { s(&a[1]) }]))?;
             }
+            "pinThread" | "archiveThread" | "muteThread" | "toggleUnread" | "deleteThread" | "deleteThreadConfirmed"
+            | "swipeThread" | "renameGroup" | "starMessage" | "deleteMessage" | "deleteMessageConfirmed"
+            | "forwardMessage" | "forwardSend" | "saveDraft" | "schedulePrompt" | "scheduleSave" | "cancelScheduled"
+            | "attachMenu" | "attachAny" | "recordVoice" | "pickContact" | "shareLocation" | "shareLocationInsert"
+            | "entityTap" | "playAudio" | "searchFilter" | "swipeSetting" | "calendarScreen" | "calendarCreateSave" => self.parity(a)?,
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
             | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,

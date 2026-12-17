@@ -2,7 +2,7 @@
 //! provider callbacks, model transport and OS scheduling.
 use super::*;
 use crate::phone::{addr, handle};
-const THREAD:&str="SELECT role,body FROM (SELECT CASE WHEN source='SMS' THEN 'INCOMING' ELSE 'OUTGOING' END role,body,stamp,id FROM messages WHERE sender=? AND (source='SMS' OR (source='Sent' AND reason='Sent to network')) AND category<>4 AND archived=0 AND id NOT IN (SELECT id FROM delivery) ORDER BY stamp DESC,id DESC LIMIT 10) ORDER BY stamp,id";
+const THREAD:&str="SELECT role,CASE WHEN att IS NOT NULL AND length(att)>0 THEN body || char(10) || att ELSE body END FROM (SELECT CASE WHEN m.source IN ('SMS','MMS') THEN 'INCOMING' ELSE 'OUTGOING' END role,m.body,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) AS att,m.stamp,m.id FROM messages m WHERE m.sender=? AND (m.source IN ('SMS','MMS') OR (m.source='Sent' AND m.reason='Sent to network')) AND m.category<>4 AND m.archived=0 AND m.id NOT IN (SELECT id FROM delivery) ORDER BY m.stamp DESC,m.id DESC LIMIT 10) ORDER BY stamp,id";
 const CONFIG:&str="SELECT ai_takeover_mode,ai_persona_prompt,route,streak,last_auto,draft,generation FROM conversations WHERE phone=?";
 const LATEST:&str="SELECT m.body,m.category,d.intent,d.peer,d.protected FROM messages m JOIN decisions d ON m.id=d.message_id WHERE m.id=? AND m.sender=? AND m.source='SMS' AND m.archived=0 AND m.id=(SELECT id FROM messages WHERE sender=? AND source IN ('SMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1)";
 fn fresh_reply(options: &V, recent: &V) -> Result<V> {
@@ -263,7 +263,25 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
             let mut rt = crate::engine::store::Rt { host: &mut *db.0, prefs: if v["engine"].is_object() { v["engine"].clone() } else { json!({}) }, now: v["now"].as_i64().unwrap_or(0), zone: v["zone"].as_i64().unwrap_or(0), seed: v["jitter"].as_u64().unwrap_or(1) };
             return match s(&r[0]) {
                 "engine" => rt.on_message(r[1].as_i64().unwrap_or(-1)),
-                "engineTimers" => rt.on_timers(),
+                "engineTimers" => {
+                    let res = rt.on_timers()?;
+                    let now = rt.now;
+                    let due = (rt.host)(json!(["query", "SELECT id,phone,thread,body,sub FROM scheduled_sends WHERE status='pending' AND due<=? ORDER BY due LIMIT 20", [now]]))?;
+                    for row in items(&due) {
+                        let sid = row[0].as_i64().unwrap_or(0);
+                        let phone = s(&row[1]).to_owned();
+                        let tid = row[2].as_i64().unwrap_or(0);
+                        let body = s(&row[3]).to_owned();
+                        let sub = row[4].as_i64().unwrap_or(-1);
+                        let _ = (rt.host)(json!(["exec", "UPDATE scheduled_sends SET status='sent' WHERE id=?", [sid]]));
+                        let _ = (rt.host)(json!(["engineSend", {"channel":"sms","source":"SMS","to":phone,"key":phone,"text":body,"sub":sub,"thread":tid,"sender":phone}]));
+                    }
+                    let next = (rt.host)(json!(["query", "SELECT min(due) FROM scheduled_sends WHERE status='pending'", []]))?;
+                    if let Some(t) = next[0][0].as_i64() {
+                        let _ = (rt.host)(json!(["engineTimer", t]));
+                    }
+                    Ok(res)
+                },
                 "engineProposal" => rt.on_proposal(&r[1], &r[2], s(&r[3])),
                 _ => rt.command(s(&r[1]), s(&r[2])).map(V::from),
             };
@@ -294,8 +312,8 @@ mod tests {
         let mut queue = items(&replies).iter();
         let out = work(&req, &mut |cmd| {
             let query = cmd[0] == "query";
-            if query && s(&cmd[1]).contains("thread_settings") {
-                return Ok(json!([]));
+            if s(&cmd[1]).contains("thread_settings") || s(&cmd[1]).contains("thread_meta") {
+                return Ok(if query { json!([]) } else { json!(true) });
             }
             calls.push(cmd.clone());
             Ok(if false {

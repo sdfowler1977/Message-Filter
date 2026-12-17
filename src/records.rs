@@ -55,7 +55,19 @@ pub(super) fn schema(v: &V) -> V {
     ]);
     // v7: the automation engine. Additive tables only; nothing is dropped.
     sql.extend(crate::engine::store::SCHEMA);
-    json!({"version":version.max(7),"statements":sql})
+    // v8: full messaging parity (starred, delivery reports, attachments text, thread meta, scheduled sends).
+    if version < 8 {
+        sql.push("ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0");
+        sql.push("ALTER TABLE messages ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0");
+    }
+    sql.extend([
+        "CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY AUTOINCREMENT,message_id INTEGER NOT NULL,name TEXT NOT NULL DEFAULT '',mime TEXT NOT NULL DEFAULT '',path TEXT NOT NULL DEFAULT '',text TEXT NOT NULL DEFAULT '',stamp INTEGER NOT NULL DEFAULT 0)",
+        "CREATE INDEX IF NOT EXISTS attachments_msg ON attachments(message_id)",
+        "CREATE TABLE IF NOT EXISTS thread_meta(thread_key TEXT PRIMARY KEY,pinned INTEGER NOT NULL DEFAULT 0,archived INTEGER NOT NULL DEFAULT 0,muted INTEGER NOT NULL DEFAULT 0,unread_mark INTEGER NOT NULL DEFAULT 0,custom_name TEXT NOT NULL DEFAULT '')",
+        "CREATE TABLE IF NOT EXISTS scheduled_sends(id INTEGER PRIMARY KEY AUTOINCREMENT,phone TEXT NOT NULL,thread INTEGER NOT NULL DEFAULT 0,body TEXT NOT NULL,due INTEGER NOT NULL,sub INTEGER NOT NULL DEFAULT -1,status TEXT NOT NULL DEFAULT 'pending',created INTEGER NOT NULL)",
+        "CREATE INDEX IF NOT EXISTS sched_due ON scheduled_sends(status,due)",
+    ]);
+    json!({"version":version.max(8),"statements":sql})
 }
 
 fn settings(p: &V) -> V {
@@ -75,6 +87,7 @@ fn settings(p: &V) -> V {
         "auto",
         "strictArea",
         "localJunk",
+        "deliveryReports",
     ] {
         if p[key].is_boolean() {
             result[key] = p[key].clone();
