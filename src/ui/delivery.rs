@@ -261,7 +261,7 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
         "step" => return db.step(&r[1], v, &r[2]),
         "rearmScheduled" => {
             let smin = db.query("SELECT min(due) FROM scheduled_sends WHERE status='pending'", json!([]))?;
-            let emin = db.query("SELECT min(due) FROM engine_timers WHERE state='pending'", json!([]))?;
+            let emin = db.query("SELECT min(due) FROM engine_timers WHERE claimed=0", json!([]))?;
             let due = match (smin[0][0].as_i64(), emin[0][0].as_i64()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (Some(a), None) => Some(a),

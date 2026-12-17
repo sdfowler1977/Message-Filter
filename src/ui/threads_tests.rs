@@ -989,8 +989,10 @@ fn ai_reads_attached_pdf_text_and_c5_imports_pdf_into_kb() {
     // C5 KB import accepts extracted PDF text via autoKbFile
     let pdf_b64 = "JVBERi0xLjQKMSAwIG9iaiA8PD4+CnN0cmVhbQpCVCAoV2Ugb3BlbiBhdCA4QU0gZGFpbHkpIFRqIEVUCmVuZHN0cmVhbQplbmRvYmoKJSVFT0YK";
     phone.screen(json!(["autoKbFile", "hours.pdf", pdf_b64, "application/pdf", true]), json!({}), json!({}), json!({})).unwrap();
-    let count = phone.sql("SELECT count(*) FROM kb WHERE source='hours.pdf'", &json!([]));
-    assert_eq!(count, json!([[1]]));
+    let body_rows = phone.sql("SELECT body FROM kb WHERE source='hours.pdf'", &json!([]));
+    let extracted_kb = body_rows[0][0].as_str().unwrap_or("");
+    assert!(extracted_kb.contains("We open at 8AM daily"), "KB must contain decoded PDF text, got: {extracted_kb}");
+    assert!(!extracted_kb.contains("JVBER"), "KB must NOT store raw base64: {extracted_kb}");
 }
 
 #[test]
@@ -1001,4 +1003,160 @@ fn calendar_c12_lists_and_creates_events_or_degrades_gracefully() {
     let res = phone.screen(json!(["calendarScreen", ALICE]), json!({}), json!({"now":now}), json!({})).unwrap();
     let txt = effects_text(&res);
     assert!(txt.contains("Calendar") && txt.contains("Allow Calendar read & write access") && txt.contains("Open Calendar app instead"), "{txt}");
+}
+
+
+#[test]
+fn mms_triggers_ai_reply_in_answer_latest() {
+    let phone = Phone::new();
+    let mid = phone.text(ALICE, "See attached quote", 2000, "MMS", 0);
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'quote.pdf','application/pdf','2.att','Invoice total is $950',2000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    // delivery::work generate builds AI prompt for MMS + attachments
+    let req = json!({"action":["generate", ALICE, "Server"], "instructions":"", "sensitive":false});
+    let prompt = crate::ui::delivery::work(&req, &mut |cmd| {
+        if cmd[0] == "query" { Ok(phone.sql(s(&cmd[1]), &cmd[2])) } else { Ok(json!(true)) }
+    }).unwrap();
+    assert!(prompt.to_string().contains("Invoice total is $950"), "MMS should include attachment text in AI prompt: {prompt}");
+    // delivery::work replyNow with source='MMS' row triggers AI reply when AI is enabled
+    phone.db.execute("INSERT OR REPLACE INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    let r2 = json!({"action":["replyNow", ALICE], "instructions":"", "sensitive":false});
+    let mut called = vec![];
+    let _ = crate::ui::delivery::work(&r2, &mut |cmd| {
+        called.push(cmd.clone());
+        if cmd[0] == "query" { Ok(phone.sql(s(&cmd[1]), &cmd[2])) }
+        else if cmd[0] == "exec" { phone.exec(s(&cmd[1]), &cmd[2]); Ok(json!(true)) }
+        else { Ok(json!(true)) }
+    }).unwrap();
+    let cs = json!(called).to_string();
+    assert!(cs.contains("replies") || cs.contains("step") || cs.contains("schedule"), "replyNow on MMS should schedule AI reply: {cs}");
+}
+
+#[test]
+fn scheduled_send_truthful_error_group_resolution_and_boot_rearm() {
+    let phone = Phone::new();
+    let now = 1_797_541_200_000i64;
+    // 1. Failing send marks status='failed' with error (never 'sent')
+    phone.db.execute(
+        "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created,error) VALUES(?1,0,'Hello',?2,-1,'pending',?2,'')",
+        rusqlite::params![ALICE, now - 1000],
+    ).unwrap();
+    let req = json!({"action":["engineTimers"], "now": now});
+    let _ = crate::ui::delivery::work(&req, &mut |cmd| {
+        match cmd[0].as_str().unwrap_or("") {
+            "query" => Ok(phone.sql(s(&cmd[1]), &cmd[2])),
+            "exec" => { phone.exec(s(&cmd[1]), &cmd[2]); Ok(json!(true)) }
+            "engineSend" => Err("Radio off".into()),
+            _ => Ok(json!(true)),
+        }
+    }).unwrap();
+    let st = phone.sql("SELECT status, error FROM scheduled_sends WHERE phone=?1", &json!([ALICE]));
+    assert_eq!(st[0][0], json!("failed"));
+    assert!(st[0][1].as_str().unwrap_or("").contains("Radio off"));
+
+    // 2. Group scheduled send resolves group members and emits sendMms
+    phone.db.execute("INSERT INTO members(thread,number) VALUES(42,?1),(42,?2)", rusqlite::params![ALICE, BOB]).unwrap();
+    phone.db.execute(
+        "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created,error) VALUES('group:42',42,'Dinner at 7',?1,-1,'pending',?1,'')",
+        rusqlite::params![now - 500],
+    ).unwrap();
+    let mut mms_sent = false;
+    let _ = crate::ui::delivery::work(&req, &mut |cmd| {
+        match cmd[0].as_str().unwrap_or("") {
+            "query" => Ok(phone.sql(s(&cmd[1]), &cmd[2])),
+            "exec" => { phone.exec(s(&cmd[1]), &cmd[2]); Ok(json!(true)) }
+            "sendMms" => { mms_sent = cmd[1].as_array().map(|a| a.len() == 2).unwrap_or(false); Ok(json!(true)) }
+            _ => Ok(json!(true)),
+        }
+    }).unwrap();
+    assert!(mms_sent, "Group scheduled send must resolve members and call sendMms");
+    let gst = phone.sql("SELECT status FROM scheduled_sends WHERE phone='group:42'", &json!([]));
+    assert_eq!(gst[0][0], json!("sent"));
+
+    // 3. Boot rearm emits engineTimer for earliest pending scheduled send
+    phone.db.execute(
+        "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created,error) VALUES(?1,0,'Later',?2,-1,'pending',?3,'')",
+        rusqlite::params![BOB, now + 60_000, now],
+    ).unwrap();
+    let mut armed: Option<i64> = None;
+    let _ = crate::ui::delivery::work(&json!({"action":["rearmScheduled"]}), &mut |cmd| {
+        match cmd[0].as_str().unwrap_or("") {
+            "query" => Ok(phone.sql(s(&cmd[1]), &cmd[2])),
+            "engineTimer" => { armed = cmd[1].as_i64(); Ok(json!(true)) }
+            _ => Ok(json!(true)),
+        }
+    }).unwrap();
+    assert_eq!(armed, Some(now + 60_000));
+}
+
+#[test]
+fn group_node_and_swipe_settings_are_rendered_in_menus() {
+    let phone = Phone::new();
+    phone.db.execute("INSERT INTO members(thread,number) VALUES(99,?1),(99,?2)", rusqlite::params![ALICE, BOB]).unwrap();
+    // Conversation settings shows Group members & Rename group
+    let res = phone.screen(json!(["settings"]), json!({"thread":"group:99"}), json!({}), json!({})).unwrap();
+    let txt = effects_text(&res);
+    assert!(txt.contains("Group members") && txt.contains("Save group name") && txt.contains("Media, files & links"), "{txt}");
+
+    // Conversation list settings shows Swipe left, Swipe right, Delivery reports, and Dual-SIM picker when >1 SIM
+    let p_dual = json!({"sims":[{"id":1,"name":"T-Mobile"},{"id":2,"name":"Verizon"}],"defaultSim":1});
+    let res2 = phone.screen(json!(["settingsGroup", "Conversation list"]), json!({}), p_dual, json!({})).unwrap();
+    let txt2 = effects_text(&res2);
+    assert!(txt2.contains("Swipe left") && txt2.contains("Swipe right") && txt2.contains("delivery reports") && txt2.contains("Default SIM for outgoing SMS") && txt2.contains("T-Mobile (active)"), "{txt2}");
+}
+
+#[test]
+fn entity_tap_date_uses_short_title_with_location_and_otp_copies() {
+    let phone = Phone::new();
+    let body = "Meet me this Friday 3-5pm at 123 Broadway for the big project review and bring the blueprints";
+    let res = phone.screen(json!(["entityTap", "date", "this Friday 3-5pm", 1000, 2000, body]), json!({}), json!({}), json!({})).unwrap();
+    let calls = json!(*phone.calls.borrow()).to_string();
+    assert!(calls.contains("openCalendarInsert"), "{calls}");
+    assert!(calls.contains("123 Broadway"), "Date tap should pass detected address as EVENT_LOCATION: {calls}");
+
+    let otp_res = phone.screen(json!(["entityTap", "otp", "482910", 0, 0, "Your verification code is 482910"]), json!({}), json!({}), json!({})).unwrap();
+    let otp_calls = json!(*phone.calls.borrow()).to_string();
+    assert!(otp_calls.contains("482910") && otp_res.to_string().contains("Copied"), "{otp_calls} / {otp_res}");
+}
+
+#[test]
+fn share_location_appends_to_existing_draft_and_thread_media_lists_items() {
+    let phone = Phone::new();
+    // Pre-existing draft must NOT be clobbered
+    phone.screen(json!(["saveDraft", ALICE, "On my way!"]), json!({}), json!({}), json!({})).unwrap();
+    phone.screen(json!(["shareLocationInsert", ALICE]), json!({}), json!({}), json!({"locQuery":"123 Broadway"})).unwrap();
+    let d = phone.sql("SELECT draft FROM conversations WHERE phone=?1", &json!([ALICE]));
+    let draft = d[0][0].as_str().unwrap_or("");
+    assert!(draft.starts_with("On my way!") && draft.contains("maps.google.com"), "Draft clobbered: {draft}");
+
+    // Thread media/files/links viewer lists attachments and links
+    let mid = phone.text(ALICE, "Check https://example.com/specs for details", 3000, "SMS", 0);
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'spec.pdf','application/pdf','3.att','Specs',3000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    let tm = phone.screen(json!(["threadMedia", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    let tm_txt = effects_text(&tm);
+    assert!(tm_txt.contains("spec.pdf") && tm_txt.contains("https://example.com/specs"), "{tm_txt}");
+}
+
+#[test]
+fn batch_multi_select_and_retry_failed_message() {
+    let phone = Phone::new();
+    let m1 = phone.text(ALICE, "First", 1000, "SMS", 0);
+    let m2 = phone.text(ALICE, "Second", 2000, "SMS", 0);
+    let m3 = phone.text(ALICE, "Failed outgoing", 3000, "Sent", 0);
+    phone.db.execute("UPDATE messages SET reason='Not sent (1)' WHERE id=?1", rusqlite::params![m3]).unwrap();
+
+    // Multi-select batchStar stars both messages
+    phone.screen(json!(["batchStar"]), json!({"thread":ALICE,"selectedList":[m1, m2]}), json!({}), json!({})).unwrap();
+    let starred = phone.sql("SELECT count(*) FROM messages WHERE starred=1", &json!([]));
+    assert_eq!(starred, json!([[2]]));
+
+    // Retry failed message emits send effect
+    let _ = phone.screen(json!(["retryMessage", m3]), json!({"thread":ALICE}), json!({}), json!({})).unwrap();
+    let calls = json!(*phone.calls.borrow()).to_string();
+    assert!(calls.contains("Failed outgoing"), "{calls}");
 }
