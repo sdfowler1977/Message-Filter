@@ -184,8 +184,7 @@ impl Event {
         }
     }
     pub fn first_name(&self) -> String {
-        let n = if self.name.is_empty() { &self.sender } else { &self.name };
-        n.split_whitespace().next().unwrap_or("").to_string()
+        self.name.split_whitespace().next().unwrap_or("").to_string()
     }
 }
 

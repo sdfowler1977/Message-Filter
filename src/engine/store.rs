@@ -176,6 +176,7 @@ impl Rt<'_, '_> {
         let Some(row) = r.first() else { return Ok(None) };
         let mut ev = Event::from_row(row);
         ev.subscription = row[10].as_i64().unwrap_or(-1);
+        ev.contact = self.call(json!(["contact", ev.sender])).map(|v| v == true).unwrap_or(false);
         if ev.thread > 0 {
             ev.members = self.rows("SELECT number FROM members WHERE thread=?", json!([ev.thread]))?.iter().map(|x| s(&x[0]).to_string()).collect();
         }

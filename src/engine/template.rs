@@ -139,7 +139,8 @@ impl Ctx<'_> {
         let v = match path {
             "message" => s["event"]["text"].clone(),
             "name" => json!(if s["event"]["name"].as_str().unwrap_or("").is_empty() { s["event"]["sender"].clone() } else { s["event"]["name"].clone() }),
-            "first_name" => json!(text_of(&s["event"]["name"]).split_whitespace().next().map(String::from).unwrap_or_else(|| text_of(&s["event"]["sender"]))),
+            // No contact name means no first name, so {first_name|default:there} reads naturally.
+            "first_name" => json!(text_of(&s["event"]["name"]).split_whitespace().next().map(String::from).unwrap_or_default()),
             "number" => s["event"]["sender"].clone(),
             "channel" => s["event"]["channel"].clone(),
             "time" => json!(format_time(&c, "h:mm a")),

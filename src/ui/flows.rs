@@ -98,7 +98,7 @@ pub(super) fn gallery() -> Vec<(&'static str, &'static str, V)> {
         ("Keyword reply", "Answer when a text contains words you choose", json!({"name":"Keyword reply","nodes":[
             {"id":"match","type":"Match","match":{"mode":"contains","pattern":"price//cost//how much"},"next":"wait"},
             {"id":"wait","type":"Cooldown","seconds":3600,"next":"reply"},
-            {"id":"reply","type":"Reply","texts":["Hi {first_name}, prices are on our menu. Reply MENU for options."]}]})),
+            {"id":"reply","type":"Reply","texts":["Hi {first_name|default:there}, prices are on our menu. Reply MENU for options."]}]})),
         ("Away message", "Reply after hours, once every 4 hours per conversation", json!({"name":"Away message","nodes":[
             {"id":"hours","type":"Window","start":"18:00","end":"09:00","next":"limit"},
             {"id":"limit","type":"Cooldown","seconds":14400,"next":"reply"},
@@ -239,9 +239,10 @@ Classify, quarantine or deliver, then per-conversation AI", json!(["autoBuiltin"
                 }
                 self.rt(|rt| rt.save_flow(&f))?;
                 self.nav["editing"] = V::Null;
-                self.close(1);
+                // Close the editor and the list under it, then show the list as it is now.
+                self.close(2);
                 self.toast("Automation saved");
-                self.refresh();
+                self.automations(&json!(["automations"]))?;
             }
             "autoDelete" => {
                 let f = self.editing()?;
@@ -251,8 +252,9 @@ Classify, quarantine or deliver, then per-conversation AI", json!(["autoBuiltin"
                 self.exec("DELETE FROM flows WHERE id=?", json!([id]))?;
                 self.exec("DELETE FROM engine_timers WHERE flow=?", json!([id]))?;
                 self.nav["editing"] = V::Null;
-                self.close(1);
+                self.close(2);
                 self.toast("Automation deleted");
+                self.automations(&json!(["automations"]))?;
             }
             "autoStep" => {
                 let f = self.editing()?;
