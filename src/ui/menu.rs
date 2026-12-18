@@ -37,6 +37,10 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Pause AI in a conversation after I reply manually", "AI › AI responses", "settingsGroup", "AI responses"),
     ("Optional rule: skip codes, bank and payment texts · sensitive", "AI › AI responses", "settingsGroup", "AI responses"),
     ("Instructions for AI replies · how the AI replies, rules", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("AI replies (global) · master switch", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("Reply to unknown numbers", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("AI replies by contact · per person on/off", "AI › AI responses", "aiContacts", ""),
+    ("Excluded numbers · AI off for specific numbers", "AI › AI responses", "aiExcluded", ""),
     ("AI setup assistant", "AI", "assistantSetup", ""),
     ("Automations · keyword replies, away message, menus, follow-ups, knowledge answers", "Automations", "automations", ""),
     ("Opt-outs · STOP and START", "Automations", "autoOptOuts", ""),
@@ -96,7 +100,7 @@ impl Ui<'_> {
         }
         Ok(None)
     }
-    fn thread_name(&mut self, phone: &str) -> Result<String> {
+    pub(super) fn thread_name(&mut self, phone: &str) -> Result<String> {
         self.title_of(phone)
     }
     fn global_status(&mut self) -> Result<(String, String, String)> {
@@ -108,7 +112,10 @@ impl Ui<'_> {
             "Alerts for {alerts} of 5 categories · {}",
             if flag(&self.p["primary"]) { "default SMS app" } else { "not the default SMS app" }
         );
-        let ai_on = self.query("SELECT count(*) FROM conversations WHERE ai_takeover_mode!='OFF'", json!([]))?;
+        let ai_on = {
+            let mut ai = super::ai_contacts::AiStore { host: &mut *self.host };
+            json!([[ai.on_count()]])
+        };
         let model = if s(&self.p["connection"]).is_empty() { "on-device model".to_owned() } else { s(&self.p["connection"]).to_owned() };
         let ai = format!(
             "AI on in {} · {model} · {} in a row · {} cooldown",
@@ -170,9 +177,11 @@ impl Ui<'_> {
                 } else {
                     note("")
                 };
+                let ai_switch = self.ai_thread_switch(&thread)?;
                 self.show(
                     &format!("{name} settings"),
                     vec![
+                        ai_switch,
                         note("These settings apply only to this conversation and override the global settings."),
                         line(vec![
                             button(if tm.pinned { "Unpin" } else { "Pin" }, json!(["pinThread", thread])),
@@ -324,8 +333,20 @@ impl Ui<'_> {
                         link("Background & models", "background"),
                         link("Ask Spam Denied", "ask"),
                     ],
-                    "AI responses" => vec![
-                        note("Turn AI on for a conversation from that conversation's menu. Spam Denied does not have to be the default SMS app for AI replies."),
+                    "AI responses" => {
+                        let mut ai = super::ai_contacts::AiStore { host: &mut *self.host };
+                        let global_on = ai.flag("aiReplies", true);
+                        let unknown_on = ai.flag("aiUnknown", true);
+                        let excluded = ai.excluded_keys().len();
+                        vec![
+                        accent("AI replies"),
+                        json!(["switch", "aiReplies", "AI replies (global)", global_on, ["aiGlobalSet", "aiReplies"]]),
+                        note(if global_on { "On: the AI replies automatically to everyone except contacts and numbers switched off." } else { "Off: the AI does not reply to anyone. Your per-contact choices are kept." }),
+                        json!(["switch", "aiUnknown", "Reply to unknown numbers", unknown_on, ["aiGlobalSet", "aiUnknown"]]),
+                        note("On by default. Off: numbers not in your contacts never get an AI reply."),
+                        row("AI replies by contact", "Every contact and everyone you have texted, A to Z, each with an on/off switch".into(), json!(["aiContacts"])),
+                        row("Excluded numbers", format!("{excluded} with AI replies off · add, pick a contact, remove, search"), json!(["aiExcluded"])),
+                        note("You can also switch AI replies for one contact from that conversation's menu, or by long-pressing the conversation in the list. Spam Denied does not have to be the default SMS app for AI replies."),
                         self.toggle("manualOverride", "Pause AI in a conversation after I reply manually", false),
                         accent("How the AI replies"),
                         note("Your own rules for every AI reply, in plain words, for example “never discuss money or account details” or “keep scammers talking and ask who they work for”. A conversation can have its own instructions that replace these."),
@@ -341,7 +362,8 @@ impl Ui<'_> {
                         self.toggle("aiMask", "Optional: hide numbers, links and emails from AI models on other computers", false),
                         link(&format!("AI replies in a row: {}", limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))), "aiLimit"),
                         link(&format!("AI reply pace / cooldown: {}", pace_text(self.p["aiCooldownSec"].as_i64().unwrap_or(60))), "aiPace"),
-                    ],
+                    ]
+                    }
                     "Category handling" => {
                         let mut n = vec![note("Which categories the AI may answer automatically in conversations where AI is on. Codes, bank and payment texts follow the skip setting under AI responses.")];
                         for (i, c) in CATS.iter().enumerate() {
@@ -387,6 +409,8 @@ impl Ui<'_> {
                         n.extend(self.setting("Read new messages aloud", speak.as_deref(), "off", &[("On", "on"), ("Off", "off")], "speak"));
                     }
                     "AI" => {
+                        let sw = self.ai_thread_switch(&thread)?;
+                        n.push(sw);
                         let cfg = self.call(json!(["agentRead", thread]))?;
                         let mode = match s(&cfg[0]) { "AUTO_REPLY" => Some("Auto-reply"), "DRAFT_ONLY" => Some("Draft only"), _ => None };
                         n.extend([
@@ -541,6 +565,9 @@ impl Ui<'_> {
             "threadAiOff" => {
                 let cfg = self.call(json!(["agentRead", thread]))?;
                 self.call(json!(["agentWrite", thread, "OFF", cfg[1], cfg[2]]))?;
+                // Reset to global: follow the global switch again, so not excluded.
+                self.exec("DELETE FROM ai_exclusions WHERE phone=?", json!([super::ai_contacts::ai_key(&thread)]))?;
+                self.exec("INSERT OR IGNORE INTO ai_allowed(phone) VALUES(?)", json!([super::ai_contacts::ai_key(&thread)]))?;
                 self.close(1);
                 self.menu(&json!(["threadGroup", "AI"]))?;
                 self.refresh();
@@ -559,6 +586,8 @@ impl Ui<'_> {
                 if cfg[0] != "OFF" {
                     self.call(json!(["agentWrite", thread, "OFF", cfg[1], cfg[2]]))?;
                 }
+                self.exec("DELETE FROM ai_exclusions WHERE phone=?", json!([super::ai_contacts::ai_key(&thread)]))?;
+                self.exec("INSERT OR IGNORE INTO ai_allowed(phone) VALUES(?)", json!([super::ai_contacts::ai_key(&thread)]))?;
                 self.close(255);
                 self.toast("This conversation now uses the global settings");
                 self.refresh();

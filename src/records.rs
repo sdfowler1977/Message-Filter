@@ -75,7 +75,30 @@ pub(super) fn schema(v: &V) -> V {
         "CREATE INDEX IF NOT EXISTS messages_sender_stamp ON messages(sender,stamp DESC,id DESC)",
         "CREATE INDEX IF NOT EXISTS members_thread ON members(thread)",
     ]);
-    json!({"version":version.max(10),"statements":sql})
+    // AI replies by contact: one exclusion store and the global AI switches. Additive only.
+    sql.extend([
+        "CREATE TABLE IF NOT EXISTS ai_exclusions(phone TEXT PRIMARY KEY,shown TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT '',stamp INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID",
+        "CREATE TABLE IF NOT EXISTS ai_state(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID",
+    ]);
+    // 0.01.016: upgrades keep the old behavior exactly. Before 0.01.015 the AI replied
+    // only in conversations whose own mode was Auto-reply or Draft only. So on an upgrade
+    // every other conversation and sender is excluded, new numbers are not answered
+    // unless turned on, and unknown-number replies start off. Runs once (version < 12)
+    // and is safe to repeat: it re-derives from the stored per-thread modes, which
+    // 0.01.015 never changed, so a phone that already ran the 0.01.015 migration is repaired.
+    sql.push("CREATE TABLE IF NOT EXISTS ai_allowed(phone TEXT PRIMARY KEY) WITHOUT ROWID");
+    if version > 0 && version < 12 {
+        sql.push("DELETE FROM ai_allowed");
+        sql.push("INSERT OR IGNORE INTO ai_allowed(phone) SELECT DISTINCT CASE  WHEN length(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''))=11  AND substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1,1)='1'  THEN substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),2)  WHEN phone GLOB '+*' THEN substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1)  WHEN replace(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),'1','')<>'' AND replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.','') NOT GLOB '*[^0-9]*' THEN replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.','') ELSE phone END FROM conversations WHERE ai_takeover_mode IN ('AUTO_REPLY','DRAFT_ONLY')");
+        sql.push("INSERT OR IGNORE INTO ai_exclusions(phone,shown,label,stamp) SELECT DISTINCT CASE  WHEN length(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''))=11  AND substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1,1)='1'  THEN substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),2)  WHEN phone GLOB '+*' THEN substr(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1)  WHEN replace(replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),'1','')<>'' AND replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.','') NOT GLOB '*[^0-9]*' THEN replace(replace(replace(replace(replace(replace(phone,'+',''),'-',''),' ',''),'(',''),')',''),'.','') ELSE phone END, phone, '', 0 FROM conversations WHERE ai_takeover_mode NOT IN ('AUTO_REPLY','DRAFT_ONLY')");
+        sql.push("INSERT OR IGNORE INTO ai_exclusions(phone,shown,label,stamp) SELECT DISTINCT CASE  WHEN length(replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.',''))=11  AND substr(replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1,1)='1'  THEN substr(replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),2)  WHEN sender GLOB '+*' THEN substr(replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),1)  WHEN replace(replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.',''),'1','')<>'' AND replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.','') NOT GLOB '*[^0-9]*' THEN replace(replace(replace(replace(replace(replace(sender,'+',''),'-',''),' ',''),'(',''),')',''),'.','') ELSE sender END, sender, '', 0 FROM messages WHERE sender IS NOT NULL AND sender<>''");
+        sql.push("DELETE FROM ai_exclusions WHERE phone IN (SELECT phone FROM ai_allowed)");
+        sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiReplies','on')");
+        sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiUnknown','off')");
+        sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiNewNumbers','off')");
+        sql.push("INSERT OR REPLACE INTO ai_state(key,value) VALUES('aiMigrated','1')");
+    }
+    json!({"version":version.max(12),"statements":sql})
 }
 
 fn settings(p: &V) -> V {

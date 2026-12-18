@@ -236,7 +236,7 @@ fn packages_round_trip_without_credentials_and_v7_keeps_old_data() {
     assert!(q.rt(NOW, json!({}), |rt| rt.import(&json!({"format":"other"}))).is_err());
     // Re-running the full migration over a populated database is additive.
     let schema = crate::records::schema(&json!({"version":9}));
-    assert_eq!(schema["version"], 10);
+    assert_eq!(schema["version"], 12);
     for st in schema["statements"].as_array().unwrap() {
         p.db.execute_batch(st.as_str().unwrap()).unwrap();
     }

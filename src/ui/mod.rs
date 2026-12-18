@@ -12,6 +12,7 @@ mod flows;
 mod history;
 mod inbox;
 mod menu;
+pub(crate) mod ai_contacts;
 mod parity;
 mod setup;
 #[cfg(target_os = "android")]
@@ -211,6 +212,11 @@ impl Ui<'_> {
             | "entityTap" | "playAudio" | "searchFilter" | "swipeSetting" | "calendarScreen" | "calendarCreateSave"
             | "permissionCalendar" | "retryMessage" | "batchStar" | "batchArchive" | "batchDelete" | "batchDeleteConfirmed"
             | "threadMedia" | "openAttachment" | "openUrl" | "takePhoto" | "shareGpsLocation" | "selectSim" => self.parity(a)?,
+            x if x.starts_with("aiContact") || x.starts_with("aiExclude") || x.starts_with("aiGlobal") || x == "aiContacts" || x == "aiExcluded" || x == "aiThreadLong" => {
+                if !self.ai_contacts_action(a)? {
+                    return Err("Unknown AI contacts action".into());
+                }
+            }
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
             | "threadRule" | "aiInstructionsSave" | "aiToneSave" | "appearance" | "appearanceSave" | "appearanceReset"
             | "pickAvatar" | "clearAvatar" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,

@@ -372,8 +372,9 @@ fn settings_are_a_few_groups_that_reach_every_screen() {
 #[test]
 fn reply_now_answers_the_latest_message_and_explains_when_it_cannot() {
     let phone = Phone::new();
-    let off = phone.screen(json!(["replyNow", ALICE]), json!({}), json!({}), json!({}));
-    assert!(off.unwrap_err().contains("Turn on AI"));
+    // AI replies are on globally by default, so Reply now works without turning the thread on.
+    let off = phone.screen(json!(["replyNow", ALICE]), json!({}), json!({}), json!({})).unwrap();
+    assert!(off.to_string().contains("Nothing to answer"), "{off}");
     phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
     let id = phone.text(ALICE, "What time works?", 2000, "SMS", 0);
     let view = phone.screen(json!(["replyNow", ALICE]), json!({}), json!({}), json!({})).unwrap();
@@ -1546,4 +1547,259 @@ fn background_wake_scheduling_is_wired_in_android_sources() {
     assert!(dispatch.contains("PARTIAL_WAKE_LOCK") && dispatch.contains("goAsync()"));
     assert!(dispatch.contains("Models.backgroundBlocked"));
     assert!(include_str!("../../android/Incoming.java").contains("DispatchJob.hold"));
+}
+
+// ---- AI replies by contact: exclusions, normalization, migration, one source of truth ----
+const SHAWN: &str = "+17024085188";
+fn queued(phone: &Phone, who: &str) -> usize {
+    phone.sql("SELECT id FROM replies WHERE phone=?", &json!([who])).as_array().unwrap().len()
+}
+fn incoming(phone: &Phone, who: &str, body: &str, stamp: i64, source: &str) {
+    let id = phone.text(who, body, stamp, source, 0);
+    phone.exec("INSERT INTO delivery VALUES(?,?)", &json!([id, 0]));
+    phone.background(json!(["finish", id]), json!({"primary": true, "hold": true}));
+}
+
+#[test]
+fn ai_number_normalization_treats_formats_as_one_entry() {
+    use super::ai_contacts::ai_key;
+    for n in ["7024085188", "+17024085188", "(702) 408-5188", "702-408-5188", "1 702 408 5188", "+1 (702) 408-5188"] {
+        assert_eq!(ai_key(n), "7024085188", "{n}");
+    }
+    assert_eq!(ai_key("(727) 308-8360"), ai_key("+17273088360"));
+    assert_eq!(ai_key("+44 20 7946 0958"), "442079460958");
+    assert_eq!(ai_key("86753"), "86753");
+    let phone = Phone::new();
+    phone.screen(json!(["aiExcludeAdd"]), json!({}), json!({}), json!({"aiExcludeNumber": "(702) 408-5188"})).unwrap();
+    phone.screen(json!(["aiExcludeAdd"]), json!({}), json!({}), json!({"aiExcludeNumber": "+17024085188"})).unwrap();
+    assert_eq!(phone.sql("SELECT phone FROM ai_exclusions", &json!([])).as_array().unwrap().len(), 1, "same number in two formats is one entry");
+}
+
+#[test]
+fn ai_global_on_by_default_replies_and_excluded_number_never_gets_ai_reply() {
+    let phone = Phone::new();
+    // Unknown sender, no per-thread setting: global AI replies on by default answers.
+    incoming(&phone, ALICE, "Are you free Friday?", 5000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 1, "global default answers a conversation left at Off");
+    // MMS path.
+    incoming(&phone, BOB, "Photo from the trip", 6000, "MMS");
+    assert_eq!(queued(&phone, BOB), 1, "MMS is answered too");
+    // Exclude Shawn in another format; SMS and MMS from him get nothing.
+    phone.screen(json!(["aiExcludeAdd"]), json!({}), json!({}), json!({"aiExcludeNumber": "(702) 408-5188"})).unwrap();
+    incoming(&phone, SHAWN, "Call me", 7000, "SMS");
+    incoming(&phone, SHAWN, "Picture", 7100, "MMS");
+    assert_eq!(queued(&phone, SHAWN), 0, "excluded number gets no AI reply");
+    // Reply now and turning the agent on are blocked too.
+    let now = phone.background(json!(["replyNow", "702-408-5188"]), json!({"primary": true}));
+    assert_eq!(now["queued"], false, "{now}");
+    let on = phone.background(json!(["agentWrite", SHAWN, "AUTO_REPLY", "", ""]), json!({"primary": true}));
+    // Choosing Auto-reply for the conversation turns it back on (explicit choice).
+    assert_eq!(on["queued"], true, "{on}");
+    // A queued reply is not sent once the number is excluded.
+    let phone = Phone::new();
+    let id = phone.text(ALICE, "Lunch?", 2000, "SMS", 0);
+    phone.exec("INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)", &json!([ALICE, id, 0, 0]));
+    phone.screen(json!(["aiContactSet", ALICE, "contacts"]), json!({}), json!({}), json!({format!("aiFor:{}", &ALICE[2..]): false})).unwrap();
+    let generation = phone.background(json!(["agentRead", ALICE]), json!({}))[6].clone();
+    phone.calls.borrow_mut().clear();
+    let step = phone.background(json!(["step", [ALICE, id, generation, "Yes, noon."], null]), json!({"primary": true, "cooldownSec": 0}));
+    assert!(step.is_null());
+    assert!(!phone.calls.borrow().iter().any(|c| c[0] == "send"), "excluded queued reply is not sent");
+}
+
+#[test]
+fn ai_global_switch_off_and_unknown_switch_off_block_replies() {
+    let phone = Phone::new();
+    phone.screen(json!(["aiGlobalSet", "aiReplies"]), json!({}), json!({}), json!({"aiReplies": false})).unwrap();
+    incoming(&phone, ALICE, "Hi there", 5000, "SMS");
+    assert_eq!(queued(&phone, ALICE), 0, "global off: nobody gets AI replies");
+    phone.screen(json!(["aiGlobalSet", "aiReplies"]), json!({}), json!({}), json!({"aiReplies": true})).unwrap();
+    phone.screen(json!(["aiGlobalSet", "aiUnknown"]), json!({}), json!({}), json!({"aiUnknown": false})).unwrap();
+    incoming(&phone, BOB, "Hi again", 6000, "SMS");
+    assert_eq!(queued(&phone, BOB), 0, "unknown numbers off: a number not in contacts gets no AI reply");
+}
+
+#[test]
+fn ai_manual_send_is_unaffected_by_exclusion() {
+    let phone = Phone::new();
+    phone.screen(json!(["aiExcludeAdd"]), json!({}), json!({}), json!({"aiExcludeNumber": ALICE})).unwrap();
+    phone.screen(json!(["quickSend", ALICE]), json!({"thread": ALICE, "source": "SMS"}), json!({"send": true, "primary": false}), json!({"body": "On my way"})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| *c == json!(["send", ALICE, "On my way"])), "manual sending still works for excluded numbers");
+}
+
+#[test]
+fn ai_migration_carries_over_threads_switched_off_before_the_update() {
+    let db = Connection::open_in_memory().unwrap();
+    let old = crate::records::schema(&json!({"version": 0}));
+    // Build a pre-update database: schema statements except the new tables and migration.
+    for st in items(&old["statements"]) {
+        let st = s(st);
+        if st.contains("ai_exclusions") || st.contains("ai_state") {
+            continue;
+        }
+        db.execute_batch(st).unwrap();
+    }
+    db.execute_batch(
+        "INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('+17024085188','OFF',2);
+         INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('(727) 308-8360','OFF',1);
+         INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('+17025550101','AUTO_REPLY',1);
+         INSERT INTO conversations(phone,ai_takeover_mode,generation,draft) VALUES('+17025550102','OFF',0,'typed draft');",
+    ).unwrap();
+    let up = crate::records::schema(&json!({"version": 10}));
+    assert_eq!(up["version"], 12);
+    for st in items(&up["statements"]) {
+        db.execute_batch(s(st)).unwrap();
+    }
+    let mut q = db.prepare("SELECT phone FROM ai_exclusions ORDER BY phone").unwrap();
+    let got: Vec<String> = q.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(got, vec!["7024085188".to_string(), "7025550102".to_string(), "7273088360".to_string()], "every thread that was Off is excluded, changed or not; Auto-reply threads are not");
+    let kept: i64 = db.query_row("SELECT count(*) FROM conversations", [], |r| r.get(0)).unwrap();
+    assert_eq!(kept, 4, "existing data is kept");
+}
+
+#[test]
+fn ai_counts_and_contact_list_follow_the_real_per_thread_state() {
+    let phone = Phone::new();
+    phone.text(SHAWN, "Hey", 1000, "SMS", 0);
+    // Shawn thread set to Auto-reply, stored under a different spelling than the message sender.
+    phone.db.execute("INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('7024085188','AUTO_REPLY',1)", []).unwrap();
+    let settings = phone.screen(json!(["settings"]), json!({}), json!({}), json!({})).unwrap().to_string();
+    assert!(!settings.contains("AI on in 0 conversations"), "count must see the Auto-reply thread: {settings}");
+    let list = phone.screen(json!(["aiContacts"]), json!({}), json!({}), json!({})).unwrap();
+        let switches: Vec<V> = all(&list["effects"], "switch").into_iter().filter(|s| s[1].as_str().unwrap_or("").starts_with("aiFor:")).cloned().collect();
+    let shawn = switches.iter().find(|s| s[1] == "aiFor:7024085188").expect("Shawn is listed");
+    assert_eq!(shawn[3], true, "Auto-reply thread shows AI on: {shawn}");
+    // Switching it off excludes it and the count drops.
+    phone.screen(json!(["aiContactSet", "7024085188", "contacts"]), json!({}), json!({}), json!({"aiFor:7024085188": false})).unwrap();
+    let list = phone.screen(json!(["aiContacts"]), json!({}), json!({}), json!({})).unwrap();
+    let shawn = all(&list["effects"], "switch").into_iter().find(|s| s[1] == "aiFor:7024085188").unwrap().clone();
+    assert_eq!(shawn[3], false, "{shawn}");
+    let excluded = phone.screen(json!(["aiExcluded"]), json!({}), json!({}), json!({})).unwrap().to_string();
+    assert!(excluded.contains("(702) 408-5188"), "{excluded}");
+    let thread = phone.screen(json!(["settings"]), json!({"thread": SHAWN, "source": "SMS"}), json!({}), json!({})).unwrap();
+    let sw = all(&thread["effects"], "switch").into_iter().find(|s| s[1] == "aiFor:7024085188").expect("conversation menu has the toggle").clone();
+    assert_eq!(sw[3], false, "conversation toggle shows the same state: {sw}");
+}
+
+// ---- 0.01.016: upgrades never turn on AI replies that were off before ----
+fn build_old(version_rows: &str) -> Connection {
+    let db = Connection::open_in_memory().unwrap();
+    let old = crate::records::schema(&json!({"version": 0}));
+    for st in items(&old["statements"]) {
+        let st = s(st);
+        if st.contains("ai_exclusions") || st.contains("ai_state") || st.contains("ai_allowed") {
+            continue;
+        }
+        db.execute_batch(st).unwrap();
+    }
+    db.execute_batch(version_rows).unwrap();
+    db
+}
+fn apply_schema(db: &Connection, version: u64) {
+    let up = crate::records::schema(&json!({"version": version}));
+    for st in items(&up["statements"]) {
+        db.execute_batch(s(st)).unwrap();
+    }
+}
+/// Runs the background controller against this database.
+fn bg(db: &Connection, action: V) -> V {
+    let mut host = |effect: V| -> Result<V> {
+        Ok(match s(&effect[0]) {
+            "query" => {
+                let params: Vec<String> = items(&effect[2]).iter().map(|a| a.as_str().map(String::from).unwrap_or_else(|| a.to_string())).collect();
+                let mut st = db.prepare(s(&effect[1])).unwrap();
+                let cols = st.column_count();
+                let mut rows = st.query(rusqlite::params_from_iter(params.iter())).unwrap();
+                let mut out = vec![];
+                while let Some(r) = rows.next().unwrap() {
+                    out.push(V::Array((0..cols).map(|i| value(r.get_ref(i).unwrap())).collect()));
+                }
+                V::Array(out)
+            }
+            "exec" => {
+                let params: Vec<String> = items(&effect[2]).iter().map(|a| a.as_str().map(String::from).unwrap_or_else(|| a.to_string())).collect();
+                db.execute(s(&effect[1]), rusqlite::params_from_iter(params.iter())).unwrap();
+                V::Null
+            }
+            "contact" => json!(true),
+            _ => json!(true),
+        })
+    };
+    delivery::work(&json!({"action": action, "now": 1_000_000, "jitter": 0, "primary": true, "hold": true}), &mut host).unwrap()
+}
+fn incoming_on(db: &Connection, who: &str, stamp: i64) -> usize {
+    db.execute("INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES(?,'Hello there',0,?,'SMS','Local',1)", rusqlite::params![who, stamp]).unwrap();
+    let id = db.last_insert_rowid();
+    db.execute("INSERT INTO decisions(message_id,intent,protected) VALUES(?,'',0)", [id]).unwrap();
+    db.execute("INSERT INTO delivery VALUES(?,?)", rusqlite::params![id, 0]).unwrap();
+    bg(db, json!(["finish", id]));
+    db.query_row("SELECT count(*) FROM replies WHERE phone=?", [who], |r| r.get::<_, i64>(0)).unwrap() as usize
+}
+fn replies_total(db: &Connection) -> i64 {
+    db.query_row("SELECT count(*) FROM replies", [], |r| r.get(0)).unwrap()
+}
+const OLD_ROWS: &str = "
+ INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES('+17025550101','a',0,10,'SMS','Local',1);
+ INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES('+17025550102','b',0,11,'SMS','Local',1);
+ INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES('+17024085188','c',0,12,'SMS','Local',1);
+ INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('+17025550102','OFF',0);
+ INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('7024085188','AUTO_REPLY',1);
+";
+
+#[test]
+fn upgrade_with_no_ai_on_threads_leaves_nobody_receiving_ai() {
+    let db = build_old("
+      INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES('+17025550101','a',0,10,'SMS','Local',1);
+      INSERT INTO messages(sender,body,category,stamp,source,reason,seen) VALUES('+17025550102','b',0,11,'SMS','Local',1);
+      INSERT INTO conversations(phone,ai_takeover_mode,generation) VALUES('+17025550102','OFF',3);");
+    apply_schema(&db, 10);
+    for (i, who) in ["+17025550101", "+17025550102", "+17025550199", "+15555550100"].iter().enumerate() {
+        incoming_on(&db, who, 1000 + i as i64);
+    }
+    assert_eq!(replies_total(&db), 0, "nobody gets an AI reply after an upgrade where AI was on in 0 conversations");
+    let unknown: String = db.query_row("SELECT value FROM ai_state WHERE key='aiUnknown'", [], |r| r.get(0)).unwrap();
+    assert_eq!(unknown, "off");
+}
+
+#[test]
+fn upgrade_with_some_auto_reply_threads_keeps_exactly_those() {
+    let db = build_old(OLD_ROWS);
+    apply_schema(&db, 10);
+    assert_eq!(incoming_on(&db, "+17024085188", 1000), 1, "the Auto-reply thread (saved under another spelling) still gets AI");
+    incoming_on(&db, "+17025550101", 1001);
+    incoming_on(&db, "+17025550102", 1002);
+    incoming_on(&db, "+17025550177", 1003);
+    let who: Vec<String> = db.prepare("SELECT phone FROM replies").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(who, vec!["+17024085188".to_string()], "only the thread that was auto-replying receives AI: {who:?}");
+    let modes: i64 = db.query_row("SELECT count(*) FROM conversations WHERE ai_takeover_mode='AUTO_REPLY'", [], |r| r.get(0)).unwrap();
+    assert_eq!(modes, 1, "stored per-thread modes are kept");
+}
+
+#[test]
+fn upgrade_from_0_01_015_repairs_and_fresh_installs_keep_new_defaults() {
+    // A phone that ran the 0.01.015 migration: schema 11, only changed Off threads excluded, unknown on.
+    let db = build_old(OLD_ROWS);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ai_exclusions(phone TEXT PRIMARY KEY,shown TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT '',stamp INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS ai_state(key TEXT PRIMARY KEY,value TEXT NOT NULL) WITHOUT ROWID;
+         INSERT INTO ai_state VALUES('aiReplies','on');
+         INSERT INTO ai_state VALUES('aiUnknown','on');",
+    ).unwrap();
+    apply_schema(&db, 11);
+    incoming_on(&db, "+17025550101", 1001);
+    incoming_on(&db, "+17025550102", 1002);
+    incoming_on(&db, "+17025550177", 1003);
+    assert_eq!(incoming_on(&db, "+17024085188", 1000), 1);
+    let who: Vec<String> = db.prepare("SELECT phone FROM replies").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(who, vec!["+17024085188".to_string()], "repair leaves only previously auto-replying threads: {who:?}");
+    // Running the same migration again changes nothing.
+    let before: Vec<String> = db.prepare("SELECT phone FROM ai_exclusions ORDER BY phone").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    apply_schema(&db, 12);
+    let after: Vec<String> = db.prepare("SELECT phone FROM ai_exclusions ORDER BY phone").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(before, after, "migration is idempotent");
+    // A fresh install keeps the new defaults: global on, unknown on, Off threads follow global.
+    let fresh = Phone::new();
+    incoming(&fresh, ALICE, "Are you free Friday?", 5000, "SMS");
+    assert_eq!(queued(&fresh, ALICE), 1, "fresh install answers by default");
+    assert!(fresh.sql("SELECT value FROM ai_state WHERE key='aiNewNumbers'", &json!([])).as_array().unwrap().is_empty());
 }

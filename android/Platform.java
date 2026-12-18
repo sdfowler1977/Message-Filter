@@ -55,6 +55,21 @@ final class Platform {
     }catch(Exception e){}
     return out;
   }
+  // Every phone contact as [name, number], for the AI replies by contact list.
+  static JSONArray contactAll(Context c){
+    JSONArray out=new JSONArray();
+    if(c.checkSelfPermission("android.permission.READ_CONTACTS")!=0)return out;
+    try(Cursor cur=c.getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+        new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
+      while(cur!=null&&cur.moveToNext()&&out.length()<20000){
+        String num=cur.getString(1);
+        if(num==null||num.trim().isEmpty())continue;
+        JSONArray row=new JSONArray();
+        row.put(cur.getString(0)==null?"":cur.getString(0));row.put(num);out.put(row);
+      }
+    }catch(Exception e){}
+    return out;
+  }
   static JSONObject snapshot(Panel c) throws Exception {
     Calendar date=Calendar.getInstance();
     date.set(Calendar.HOUR_OF_DAY,0);date.set(Calendar.MINUTE,0);date.set(Calendar.SECOND,0);
@@ -186,6 +201,7 @@ final class Platform {
       case "battery":
         c.startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,Uri.parse("package:"+c.getPackageName())));break;
       case "contactSearch":return contactSearch(c,r.getString(1));
+      case "contactAll":return contactAll(c);
       case "generate":{
         String raw=DispatchJob.model(c,(JSONArray)DispatchJob.change(c,r));
         return invoke("reply_options","answer",raw);

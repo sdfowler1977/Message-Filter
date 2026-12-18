@@ -290,7 +290,8 @@ impl Ui<'_> {
                 m[3],
                 if matches!(source, "SMS" | "Sent" | "MMS") { source.to_owned() } else { app_name(source) },
                 act,
-                tkey
+                tkey,
+                json!(["aiThreadLong", tkey])
             ]);
             if meta.pinned {
                 pinned_cards.push(card);

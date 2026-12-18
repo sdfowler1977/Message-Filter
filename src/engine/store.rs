@@ -207,7 +207,7 @@ impl Rt<'_, '_> {
             if let Some((verb, arg)) = guard::command(&ev.text, s(&self.prefs["prefix"])) {
                 let text = self.command(&verb, &arg)?;
                 self.journal(&key, "", "command", &format!("{verb} {arg}"))?;
-                self.emit_send(&ev, "", &text, 0, false)?;
+                self.command_send(&ev, &text)?;
                 return Ok(json!({"status":"command","verb":verb,"reply":text}));
             }
         }
@@ -376,6 +376,11 @@ impl Rt<'_, '_> {
     /// A2: every outbound text goes through here. Dry run journals only.
     fn emit_send(&mut self, ev: &Event, flow_id: &str, text: &str, _gap: i64, dry: bool) -> R {
         let key = ev.key();
+        // Automatic replies (flows, follow-ups, AI proposals, chat-app replies) obey the
+        // AI exclusion store. Owner commands are answered by command_send instead.
+        if let Some(why) = crate::ui::ai_contacts::blocked_for(&mut *self.host, &key) {
+            return self.journal(&key, flow_id, "skipped", &format!("not sent: {why}"));
+        }
         let seg = segments::count(text);
         if dry {
             return self.journal(&key, flow_id, "dry", &format!("would send ({} segment(s)): {text}", seg["segments"]));
@@ -393,6 +398,17 @@ impl Rt<'_, '_> {
                 self.call(json!(["aiNote", key, format!("Not sent: {e}")]))?;
                 Ok(())
             }
+        }
+    }
+
+    /// Owner command answers are not AI replies to a contact, so exclusions do not apply.
+    fn command_send(&mut self, ev: &Event, text: &str) -> R {
+        let key = ev.key();
+        let to = if key.starts_with("group:") { json!(ev.members) } else { json!(ev.sender) };
+        let sim = self.prefs["sim"].as_i64().filter(|x| *x >= 0).unwrap_or(ev.subscription);
+        match self.call(json!(["engineSend", {"channel":ev.channel.kind(),"source":ev.channel.source(),"to":to,"key":key,"text":text,"sub":sim,"thread":ev.thread,"sender":ev.sender}])) {
+            Ok(_) => self.journal(&key, "", "sent", text),
+            Err(e) => self.journal(&key, "", "failed", &e),
         }
     }
 

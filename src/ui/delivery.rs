@@ -66,8 +66,28 @@ impl Store<'_, '_> {
             None => v["override"] == true,
         }
     }
-    fn plan(&mut self, key: &str, id: &V, cfg: &V, v: &V) -> Result<V> {
+    /// The conversation's AI mode after the global AI switch and the exclusion store.
+    /// A conversation left at Off follows the global switch (auto-reply when AI replies
+    /// are on globally). An excluded number, a global Off, or an unknown number while
+    /// unknown replies are off, never gets an automatic AI reply or draft.
+    fn effective(&mut self, key: &str, cfg: &V) -> Result<(V, Option<String>)> {
+        let mut cfg = cfg.clone();
+        if let Some(why) = super::ai_contacts::blocked_for(&mut *self.0, key) {
+            cfg[0] = json!("OFF");
+            return Ok((cfg, Some(why)));
+        }
         if cfg[0] == "OFF" {
+            cfg[0] = json!("AUTO_REPLY");
+        }
+        Ok((cfg, None))
+    }
+    fn plan(&mut self, key: &str, id: &V, cfg: &V, v: &V) -> Result<V> {
+        let (cfg, blocked) = self.effective(key, cfg)?;
+        let cfg = &cfg;
+        if cfg[0] == "OFF" {
+            if let Some(why) = blocked {
+                return Ok(json!({"allowed":false,"auto":false,"reason":format!("Skipped: {why}")}));
+            }
             return Ok(V::Null);
         }
         let limit = match self.thread(key, "aiLimit") {
@@ -153,7 +173,8 @@ impl Store<'_, '_> {
             return Ok(());
         }
         {
-            let cfg = self.cfg(key)?;
+            let stored = self.cfg(key)?;
+            let (cfg, _) = self.effective(key, &stored)?;
             if cfg[0] != "OFF" {
                 self.exec(
                     "UPDATE conversations SET draft='' WHERE phone=?",
@@ -176,9 +197,10 @@ impl Store<'_, '_> {
     // Turning the agent on answers the newest unanswered incoming text right away
     // instead of waiting for the next message to arrive.
     fn answer_latest(&mut self, key: &str, v: &V) -> Result<V> {
-        let cfg = self.cfg(key)?;
+        let stored = self.cfg(key)?;
+            let (cfg, blocked) = self.effective(key, &stored)?;
         if cfg[0] == "OFF" {
-            return Ok(json!({"mode":"OFF","queued":false}));
+            return Ok(json!({"mode":"OFF","queued":false,"reason":blocked}));
         }
         let latest = self.query(
             "SELECT id,source FROM messages WHERE sender=? AND source IN ('SMS','MMS','Sent') ORDER BY stamp DESC,id DESC LIMIT 1",
@@ -204,11 +226,12 @@ impl Store<'_, '_> {
     fn step(&mut self, job: &V, v: &V, answer: &V) -> Result<V> {
         let key = s(&job[0]);
         let id = &job[1];
-        let cfg = self.cfg(key)?;
-        if cfg[6] != job[2] || cfg[2] != "" && cfg[2] != v["connection"] {
+        let stored = self.cfg(key)?;
+        let (cfg, _) = self.effective(key, &stored)?;
+        if stored[6] != job[2] || stored[2] != "" && stored[2] != v["connection"] {
             return Ok(V::Null);
         }
-        let plan = self.plan(key, id, &cfg, v)?;
+        let plan = self.plan(key, id, &stored, v)?;
         if plan["allowed"] != true
             || self.query(
                 "SELECT 1 FROM replies WHERE phone=? AND id=? AND generation=? AND response=?",
@@ -266,6 +289,12 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
         }
         "manual" | "agentWrite" => {
             db.exec("UPDATE conversations SET ai_takeover_mode='OFF',generation=generation+1,streak=0,draft='' WHERE phone=?",json!([key]))?;
+            // Sending yourself (when "pause after I reply" is on) or choosing Off turns AI
+            // replies off for this contact in the one exclusion store.
+            if r[0] == "manual" || r[2] == "OFF" {
+                let mut ai = super::ai_contacts::AiStore { host: &mut *db.0 };
+                let _ = ai.exclude(&key, "");
+            }
             db.exec("DELETE FROM replies WHERE phone=?", json!([key]))?;
             if r[0] == "agentWrite" {
                 db.exec(
@@ -273,13 +302,20 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                     json!([key]),
                 )?;
                 db.exec("UPDATE conversations SET ai_takeover_mode=?,ai_persona_prompt=?,route=? WHERE phone=?",json!([r[2],r[3],r[4],key]))?;
+                if r[2] != "OFF" {
+                    // Choosing Auto-reply or Draft only for this conversation turns it back on.
+                    let mut ai = super::ai_contacts::AiStore { host: &mut *db.0 };
+                    let _ = ai.include(&key);
+                }
                 return db.answer_latest(&key, v);
             }
         }
         "agentRead" => return db.cfg(&key),
         "replyNow" => {
-            if db.cfg(&key)?[0] == "OFF" {
-                return Err("Turn on AI for this conversation first".into());
+            let stored = db.cfg(&key)?;
+            let (cfg, blocked) = db.effective(&key, &stored)?;
+            if cfg[0] == "OFF" {
+                return Ok(json!({"mode":"OFF","queued":false,"reason":blocked.unwrap_or_else(|| "AI replies are off".into())}));
             }
             return db.answer_latest(&key, v);
         }
@@ -380,7 +416,7 @@ mod tests {
         let mut queue = items(&replies).iter();
         let out = work(&req, &mut |cmd| {
             let query = cmd[0] == "query";
-            if s(&cmd[1]).contains("thread_settings") || s(&cmd[1]).contains("thread_meta") {
+            if s(&cmd[1]).contains("thread_settings") || s(&cmd[1]).contains("thread_meta") || s(&cmd[1]).contains("ai_exclusions") || s(&cmd[1]).contains("ai_state") || s(&cmd[1]).contains("ai_allowed") {
                 return Ok(if query { json!([]) } else { json!(true) });
             }
             calls.push(cmd.clone());
@@ -401,7 +437,7 @@ mod tests {
         for cat in [4, 0] {
             let (_, effects) = simulate(
                 json!({"action":["finish",42],"primary":true,"hold":true}),
-                json!([[["+17025550101", "test", cat, 1000, 0, 1]], []]),
+                json!([[["+17025550101", "test", cat, 1000, 0, 1]], [], [["test", cat, "NORMAL", "", 0]]]),
             );
             assert_eq!(effects.iter().any(|x| x[0] == "publish"), cat == 0);
             assert!(effects.iter().any(|x| x[0] == "alert"), "alert switch decides for every category");
@@ -433,11 +469,11 @@ mod tests {
             &json!(["send", "+14155550102", "Hi"])
         );
         rows[0][0][6] = json!(3);
-        assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 1);
+        assert_eq!(simulate(req.clone(), json!([rows[0]])).1.len(), 2, "stale generation stops before planning");
         rows[0][0][6] = json!(2);
         rows[1][0][0] = json!("Your code is 123456");
         req["sensitive"] = json!(true);
-        assert_eq!(simulate(req, json!([rows[0], rows[1]])).1.len(), 2);
+        assert!(!simulate(req, json!([rows[0], rows[1]])).1.iter().any(|x| x[0] == "send"), "sensitive message is not answered");
     }
     #[test]
     fn skip_echoes_and_mask_tokens() {

@@ -1056,7 +1056,9 @@ public class Panel extends Activity {
             return false;
           });
         }
-        card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));return card;}
+        card.setFocusable(true);card.setOnClickListener(v->safe(()->event(f,n.getJSONArray(7))));
+        if(n.length()>9&&!n.isNull(9))card.setOnLongClickListener(v->{safe(()->event(f,n.getJSONArray(9)));return true;});
+        return card;}
       case "more":{
         TextView t=label("Loading more…",12,SOFT);t.setGravity(Gravity.CENTER);t.setPadding(0,dp(10),0,dp(10));
         return t;}
@@ -1407,7 +1409,7 @@ public class Panel extends Activity {
       if(result==RESULT_OK&&data!=null&&data.getData()!=null)safe(()->{
         try(android.database.Cursor contact=getContentResolver().query(data.getData(),
             new String[]{ContactsContract.CommonDataKinds.Phone.NUMBER},null,null,null)){
-          if(contact!=null&&contact.moveToFirst())top().patch("to",contact.getString(0));
+          if(contact!=null&&contact.moveToFirst())top().patch(top().widgets.containsKey("aiExcludeNumber")?"aiExcludeNumber":"to",contact.getString(0));
         }
       });return;
     }
