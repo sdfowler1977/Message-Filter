@@ -79,7 +79,7 @@ impl Store<'_, '_> {
         let r = &rows[0];
         handle(
             &json!({"op":"reply_policy","number":key,"body":r[0],"category":r[1],"intent":r[2],"peer":r[3],"protected":r[4]!=0,
-    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":limit,"aiCats":v["aiCats"],"sensitive":sensitive}),
+    "mode":cfg[0],"primary":v["primary"],"latest":r.is_array(),"now":v["now"],"streak":cfg[3],"last":cfg[4],"jitter":v["jitter"],"limit":limit,"cooldownSec":v["cooldownSec"],"aiCats":v["aiCats"],"sensitive":sensitive}),
         )
     }
     fn prompt(&mut self, key: &str, cfg: &V, route: &V, automatic: bool, v: &V) -> Result<V> {

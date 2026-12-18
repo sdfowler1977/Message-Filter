@@ -116,11 +116,17 @@ public final class Delivery extends BroadcastReceiver {
         if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),deliveries==null?null:deliveries.get(0));
         else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
       } catch (SecurityException se) {
+        // Samsung One UI calls TelephonyManager.getGroupIdLevel1() inside sendMultipartTextMessage
+        // even on SmsManager.getDefault() when READ_PHONE_STATE is not held. Fall back to per-part sendTextMessage.
         SmsManager def = SmsManager.getDefault();
-        if (sm == def) throw se;
-        ArrayList<String> defParts = def.divideMessage(body);
-        if (defParts.size() == 1) def.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
-        else def.sendMultipartTextMessage(number, null, defParts, callbacks, deliveries);
+        if (parts.size() == 1) {
+          if (sm == def) throw se;
+          def.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
+        } else {
+          for (int i = 0; i < parts.size(); i++) {
+            def.sendTextMessage(number, null, parts.get(i), callbacks.get(i), deliveries == null ? null : deliveries.get(i));
+          }
+        }
       }
     } catch (Exception e) {
       finish(c, id, uri, false);

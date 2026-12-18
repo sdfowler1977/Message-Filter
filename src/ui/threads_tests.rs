@@ -828,7 +828,7 @@ fn the_reply_limit_is_a_slider_and_live_config_counts_fields() {
     let prefs = json!({"filters":{"smart":true},"aiMaxReplies":5,"primary":true});
     let sheet = phone.screen(json!(["aiLimit"]), json!({}), prefs.clone(), json!({})).unwrap();
     let slider = all(&sheet["effects"], "slider")[0].clone();
-    assert_eq!((slider[3].clone(), slider[4].clone(), slider[5].clone()), (json!(0), json!(20), json!(5)));
+    assert_eq!((slider[3].clone(), slider[4].clone(), slider[5].clone()), (json!(0), json!(100), json!(5)));
     phone.screen(json!(["aiLimitSet", null]), json!({}), prefs.clone(), json!({"aiLimitValue":7})).unwrap();
     assert!(phone.calls.borrow().iter().any(|c| c[0] == "save" && c[1]["aiMaxReplies"] == 7));
     let diag = phone.screen(json!(["status"]), json!({}), prefs, json!({})).unwrap().to_string();
@@ -1201,4 +1201,52 @@ fn calendar_create_without_write_permission_prompts_permission_calendar() {
     ).unwrap();
     assert!(prompted, "calendarCreateSave must trigger permissionCalendar when WRITE_CALENDAR is missing");
     assert!(res.to_string().contains("Allow Calendar write permission"), "{res}");
+}
+
+#[test]
+fn default_texting_app_banner_on_inbox_and_top_level_settings_row() {
+    let phone = Phone::new();
+    let inbox_not_def = phone.screen(json!(["main"]), json!({"page":"Inbox"}), json!({"primary":false}), json!({})).unwrap().to_string();
+    assert!(inbox_not_def.contains("Make Spam Denied your default texting app"), "{inbox_not_def}");
+    assert!(inbox_not_def.contains(r#"["requestRole"]"#), "{inbox_not_def}");
+
+    let inbox_def = phone.screen(json!(["main"]), json!({"page":"Inbox"}), json!({"primary":true}), json!({})).unwrap().to_string();
+    assert!(!inbox_def.contains("Make Spam Denied your default texting app"), "{inbox_def}");
+
+    let settings_not_def = phone.screen(json!(["settings"]), json!({}), json!({"primary":false}), json!({})).unwrap().to_string();
+    assert!(settings_not_def.contains("Default texting app") && settings_not_def.contains("Not default"), "{settings_not_def}");
+}
+
+#[test]
+fn configurable_ai_max_replies_and_cooldown_instant_and_custom() {
+    let p0 = crate::run(&json!({
+        "op": "reply_policy", "mode": "AUTO_REPLY", "number": ALICE, "body": "Hello", "source": "SMS", "category": 0, "primary": true, "latest": true,
+        "now": 500_000, "last": 499_999, "jitter": 8000, "limit": 0, "streak": 99, "cooldownSec": 0
+    })).unwrap();
+    assert_eq!(p0["allowed"], true, "{p0}");
+    assert_eq!(p0["due"], 500_000, "0s cooldown must schedule immediately at now: {p0}");
+
+    let p5 = crate::run(&json!({
+        "op": "reply_policy", "mode": "AUTO_REPLY", "number": ALICE, "body": "Hello", "source": "SMS", "category": 0, "primary": true, "latest": true,
+        "now": 500_000, "last": 499_000, "jitter": 8000, "limit": 15, "streak": 14, "cooldownSec": 5
+    })).unwrap();
+    assert_eq!(p5["allowed"], true, "{p5}");
+    assert_eq!(p5["due"], 505_000, "5s cooldown must cap wait at 5s: {p5}");
+
+    let p15_hit = crate::run(&json!({
+        "op": "reply_policy", "mode": "AUTO_REPLY", "number": ALICE, "body": "Hello", "source": "SMS", "category": 0, "primary": true, "latest": true,
+        "now": 500_000, "last": 400_000, "jitter": 0, "limit": 15, "streak": 15, "cooldownSec": 5
+    })).unwrap();
+    assert_eq!(p15_hit["allowed"], false, "{p15_hit}");
+
+    let phone = Phone::new();
+    phone.screen(json!(["aiLimitSet", null]), json!({}), json!({}), json!({"aiLimitCustom":"25","aiLimitValue":3})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "save" && c[1]["aiMaxReplies"] == 25));
+    phone.screen(json!(["aiPaceSet", 0]), json!({}), json!({}), json!({})).unwrap();
+    assert!(phone.calls.borrow().iter().any(|c| c[0] == "save" && c[1]["aiCooldownSec"] == 0));
+
+    let summary = phone.screen(json!(["settings"]), json!({}), json!({"aiMaxReplies":0,"aiCooldownSec":0}), json!({})).unwrap().to_string();
+    assert!(summary.contains("unlimited in a row") && summary.contains("instant (0s) cooldown"), "{summary}");
+    let ai_resp = phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({"aiMaxReplies":15,"aiCooldownSec":5}), json!({})).unwrap().to_string();
+    assert!(ai_resp.contains("AI replies in a row: 15") && ai_resp.contains("AI reply pace / cooldown: 5s"), "{ai_resp}");
 }

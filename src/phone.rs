@@ -203,11 +203,15 @@ pub(super) fn handle(v: &V) -> Result<V, String> {
             };
             let ok = reason.is_empty();
             let now = v["now"].as_i64().unwrap_or_default();
+            let cooldown_ms = v["cooldownSec"].as_i64().unwrap_or(60).max(0).saturating_mul(1000);
             let due = if auto {
-                now.saturating_add(
-                    5000 + v["jitter"].as_i64().unwrap_or_default().rem_euclid(10001),
-                )
-                .max(v["last"].as_i64().unwrap_or_default().saturating_add(60000))
+                let jitter_ms = if cooldown_ms == 0 {
+                    0
+                } else {
+                    (5000 + v["jitter"].as_i64().unwrap_or_default().rem_euclid(10001)).min(cooldown_ms)
+                };
+                now.saturating_add(jitter_ms)
+                    .max(v["last"].as_i64().unwrap_or_default().saturating_add(cooldown_ms))
             } else {
                 now
             };

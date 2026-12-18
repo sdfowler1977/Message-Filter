@@ -481,13 +481,48 @@ public class Panel extends Activity {
       startActivityForResult(i,55);
     }catch(Exception e){toast("Camera unavailable: "+e.getMessage());}
   }
+  static String extForMime(String mime){
+    if(mime==null)return "att";
+    String m=mime.toLowerCase(Locale.US);
+    if(m.contains("jpeg")||m.contains("jpg"))return "jpg";
+    if(m.contains("png"))return "png";
+    if(m.contains("webp"))return "webp";
+    if(m.contains("gif"))return "gif";
+    if(m.contains("3gp"))return "3gp";
+    if(m.contains("mp4")&&m.startsWith("audio"))return "m4a";
+    if(m.contains("mp4"))return "mp4";
+    if(m.contains("mpeg")||m.contains("mp3"))return "mp3";
+    if(m.contains("ogg"))return "ogg";
+    if(m.contains("pdf"))return "pdf";
+    if(m.contains("wordprocessingml"))return "docx";
+    if(m.contains("text/plain"))return "txt";
+    return "att";
+  }
   void openAttachment(String path,String mime){
     try{
-      Uri u=MediaFiles.uri(this,path);
       String mt=(mime==null||mime.isEmpty())?"*/*":mime;
+      String targetName=path;
+      if(path!=null&&(path.startsWith("content://")||path.startsWith("part"))){
+        Uri src=path.startsWith("content://")?Uri.parse(path):ContentUris.withAppendedId(Uri.parse("content://mms/part"),Long.parseLong(path.substring(4)));
+        String cacheName="mms_"+Math.abs(src.toString().hashCode())+"."+extForMime(mt);
+        java.io.File out=MediaFiles.file(this,cacheName);
+        if(!out.exists()||out.length()==0){
+          try(java.io.InputStream in=getContentResolver().openInputStream(src);
+              java.io.FileOutputStream fos=new java.io.FileOutputStream(out)){
+            if(in==null)throw new java.io.FileNotFoundException("Attachment stream unavailable");
+            byte[] buf=new byte[8192];int n;
+            while((n=in.read(buf))>0)fos.write(buf,0,n);
+          }
+        }
+        targetName=cacheName;
+      }
+      java.io.File f=MediaFiles.file(this,targetName);
+      if(!f.exists()||f.length()==0){toast("Attachment file is not downloaded on this device yet.");return;}
+      Uri u=MediaFiles.uri(this,targetName);
       Intent v=new Intent(Intent.ACTION_VIEW).setDataAndType(u,mt).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
       startActivity(Intent.createChooser(v,"Open attachment"));
-    }catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
+    }catch(ActivityNotFoundException e){toast("No app installed to open this attachment ("+mime+").");}
+    catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
   }
   void permissionCalendar(){
     requestPermissions(new String[]{"android.permission.READ_CALENDAR","android.permission.WRITE_CALENDAR"},47);
@@ -838,14 +873,26 @@ public class Panel extends Activity {
               try{
                 java.io.File imgf=MediaFiles.file(this,apath);
                 if(imgf.exists()){
-                  android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inSampleSize=4;
-                  android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeFile(imgf.getAbsolutePath(),o);
-                  if(bm!=null){
-                    ImageView iv=new ImageView(this);iv.setImageBitmap(bm);iv.setAdjustViewBounds(true);
-                    iv.setMaxWidth(max-dp(12));iv.setMaxHeight(dp(180));
-                    iv.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
-                    LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-2,-2);ilp.setMargins(0,dp(4),0,dp(4));
+                  ImageView iv=new ImageView(this);iv.setAdjustViewBounds(true);
+                  iv.setMaxWidth(max-dp(12));iv.setMaxHeight(dp(180));
+                  iv.setTag(apath);
+                  iv.setOnClickListener(vw->safe(()->event(f,a("openAttachment",apath,amime))));
+                  LinearLayout.LayoutParams ilp=new LinearLayout.LayoutParams(-2,-2);ilp.setMargins(0,dp(4),0,dp(4));
+                  android.graphics.Bitmap cached=thumbCache.get(apath);
+                  if(cached!=null){iv.setImageBitmap(cached);b.addView(iv,ilp);}
+                  else{
                     b.addView(iv,ilp);
+                    final String fpath=imgf.getAbsolutePath();
+                    io.execute(()->{
+                      try{
+                        android.graphics.BitmapFactory.Options o=new android.graphics.BitmapFactory.Options();o.inSampleSize=4;
+                        android.graphics.Bitmap bm=android.graphics.BitmapFactory.decodeFile(fpath,o);
+                        if(bm!=null){
+                          thumbCache.put(apath,bm);
+                          iv.post(()->{if(apath.equals(iv.getTag()))iv.setImageBitmap(bm);});
+                        }
+                      }catch(Exception ignored){}
+                    });
                   }
                 }
               }catch(Exception ignored){}
@@ -937,11 +984,14 @@ public class Panel extends Activity {
       default:throw new Exception("Unknown native control");
     }
   }
+  static final android.util.LruCache<String,android.graphics.Bitmap> thumbCache=new android.util.LruCache<>(48);
+  final Handler uiHandler=new Handler(Looper.getMainLooper());
+  final Runnable debouncedShow=()->{if(active&&!isDestroyed()){show();pollLive();}};
   BroadcastReceiver receiver =
       new BroadcastReceiver() {
         public void onReceive(Context c, Intent i) {
-          show();
-          pollLive();
+          uiHandler.removeCallbacks(debouncedShow);
+          uiHandler.postDelayed(debouncedShow, 250);
         }
       };
 
@@ -997,7 +1047,12 @@ public class Panel extends Activity {
   }
 
   static final java.util.concurrent.atomic.AtomicBoolean syncing=new java.util.concurrent.atomic.AtomicBoolean();
-  void syncSms(){
+  static volatile long lastSyncMs=0;
+  static volatile boolean lastSyncPrimary=false;
+  void syncSms(){syncSms(false);}
+  void syncSms(boolean force){
+    boolean isPrim=Delivery.primary(this);
+    if(!force && isPrim==lastSyncPrimary && (System.currentTimeMillis()-lastSyncMs)<30_000L)return;
     if(!granted("READ_SMS")||!syncing.compareAndSet(false,true))return;
     Context app=getApplicationContext();
     io.execute(()->{
@@ -1006,6 +1061,8 @@ public class Panel extends Activity {
         int count=history(app,true);
         backfill();
         blockSync(app);
+        lastSyncMs=System.currentTimeMillis();
+        lastSyncPrimary=isPrim;
         if(count>0)refresh(app);
       }catch(Exception e){error(app,e);}
       finally{syncing.set(false);}
@@ -1015,6 +1072,7 @@ public class Panel extends Activity {
     active = false;
     Smart.visible = false;
     ReviewJob.scheduleIfNeeded(this);
+    uiHandler.removeCallbacks(debouncedShow);
     unregisterReceiver(receiver);
     super.onPause();
   }
@@ -1139,7 +1197,7 @@ public class Panel extends Activity {
       return;
     }
     if (k == 21) {
-      syncSms();
+      syncSms(true);
       toast(Delivery.primary(this)?"Direct SMS and screening enabled":"Companion mode · choose Spam Denied for direct SMS");
       show();
       return;
@@ -1160,7 +1218,7 @@ public class Panel extends Activity {
 
   public void onRequestPermissionsResult(int code,String[] names,int[] results){
     super.onRequestPermissionsResult(code,names,results);
-    if(code==46)syncSms();
+    if(code==46)syncSms(true);
     if(code==43){safe(()->event(top(),a("check50",true)));return;}
     if(code==47){
       boolean granted=results.length>0;

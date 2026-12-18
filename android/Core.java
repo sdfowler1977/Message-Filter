@@ -173,8 +173,10 @@ class Core {
     return t;
   }
   // The thread's recipients as Android records them (the user's own number is never listed).
+  static final Set<Long> resolvedThreads=Collections.synchronizedSet(new HashSet<>());
   static void members(long t){
-    if(t<=0||app==null||query("SELECT 1 FROM members WHERE thread=? LIMIT 1",String.valueOf(t)).length()>0)return;
+    if(t<=0||app==null||!resolvedThreads.add(t))return;
+    if(query("SELECT 1 FROM members WHERE thread=? LIMIT 1",String.valueOf(t)).length()>0)return;
     ContentResolver cr=app.getContentResolver();
     try(Cursor q=cr.query(Uri.parse("content://mms-sms/conversations?simple=true"),new String[]{"recipient_ids"},"_id=?",new String[]{String.valueOf(t)},null)){
       if(q==null||!q.moveToFirst()||q.isNull(0))return;

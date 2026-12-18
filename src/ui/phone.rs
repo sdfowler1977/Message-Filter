@@ -97,7 +97,8 @@ impl Ui<'_> {
  required(&dest,"Choose a recipient")?;
  let cfg=self.call(json!(["agentRead",dest]))?;
  let mut n=vec![accent(&dest),choose("take",&["Off","Draft only","Auto-reply"],MODES.iter().position(|m|cfg[0]==*m).unwrap_or(0)),field("goal","Optional goal for this thread",s(&cfg[1]),"lines"),
- note(format!("Draft only notifies you. Auto-reply sends after 5–15 seconds, at most once per minute and {} in a row. Sending a message yourself resets that count{}. Which texts the AI answers and how it replies follow your AI settings and instructions.",
+ note(format!("Draft only notifies you. Auto-reply uses {} cooldown and {} in a row (configurable in AI settings). Sending a message yourself resets that count{}. Which texts the AI answers and how it replies follow your AI settings and instructions.",
+ menu::pace_text(self.p["aiCooldownSec"].as_i64().unwrap_or(60)),
  menu::limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3)),
  if flag(&self.p["manualOverride"]){" and pauses AI for this conversation"}else{" and keeps AI on"})),
  note("Spam Denied does not need to be your default SMS app for AI replies. It needs SMS receive and send permission.")];

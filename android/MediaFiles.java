@@ -16,7 +16,7 @@ import org.json.*;
 // single extracted part, never the enclosing message or the SMS database.
 public final class MediaFiles extends ContentProvider {
   static File file(Context c,String name)throws FileNotFoundException{
-    if(name==null||!name.matches("[0-9]{1,19}\\.(pdu|tmp|send|att|[0-9]{1,3})"))throw new FileNotFoundException();
+    if(name==null||!name.matches("(?i)[0-9a-zA-Z_-]{1,48}\\.(pdu|tmp|send|att|jpg|jpeg|png|webp|gif|m4a|3gp|mp4|mp3|ogg|pdf|docx|txt|[0-9]{1,3})"))throw new FileNotFoundException();
     File dir=new File(c.getFilesDir(),"media");dir.mkdirs();
     return new File(dir,name);
   }
@@ -33,7 +33,24 @@ public final class MediaFiles extends ContentProvider {
       return out;
     }catch(Exception e){return null;}
   }
-  public String getType(Uri u){return "application/octet-stream";}
+  public String getType(Uri u){
+    String seg=u==null?null:u.getLastPathSegment();
+    if(seg==null)return "application/octet-stream";
+    String low=seg.toLowerCase(Locale.US);
+    if(low.endsWith(".jpg")||low.endsWith(".jpeg"))return "image/jpeg";
+    if(low.endsWith(".png"))return "image/png";
+    if(low.endsWith(".webp"))return "image/webp";
+    if(low.endsWith(".gif"))return "image/gif";
+    if(low.endsWith(".3gp"))return "video/3gpp";
+    if(low.endsWith(".mp4"))return "video/mp4";
+    if(low.endsWith(".m4a"))return "audio/mp4";
+    if(low.endsWith(".mp3"))return "audio/mpeg";
+    if(low.endsWith(".ogg"))return "audio/ogg";
+    if(low.endsWith(".pdf"))return "application/pdf";
+    if(low.endsWith(".docx"))return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if(low.endsWith(".txt"))return "text/plain";
+    return "application/octet-stream";
+  }
   public Uri insert(Uri u,ContentValues values){throw new UnsupportedOperationException();}
   public int delete(Uri u,String w,String[] a){throw new UnsupportedOperationException();}
   public int update(Uri u,ContentValues v,String w,String[] a){throw new UnsupportedOperationException();}
@@ -41,7 +58,7 @@ public final class MediaFiles extends ContentProvider {
     String name=u.getLastPathSegment();
     File target=file(getContext(),name);
     if(name.endsWith(".tmp")&&mode.contains("w"))return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_CREATE|ParcelFileDescriptor.MODE_TRUNCATE|ParcelFileDescriptor.MODE_WRITE_ONLY);
-    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu")||name.endsWith(".att"))throw new FileNotFoundException();
+    if(!mode.equals("r")||name.endsWith(".tmp")||name.endsWith(".pdu")||name.endsWith(".send"))throw new FileNotFoundException();
     return ParcelFileDescriptor.open(target,ParcelFileDescriptor.MODE_READ_ONLY);
   }
   static void retrieve(Context c,long stamp)throws Exception{

@@ -64,6 +64,7 @@ final class Platform {
     out.put("battery",c.getSystemService(android.os.PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName()));
     out.put("misses",p.getInt("misses",0));
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
+    out.put("aiCooldownSec",p.getInt("aiCooldownSec",60));
     out.put("aiInstructions",get("aiInstructions"));
     out.put("attachName",get("attachName"));
     JSONArray simsArr=new JSONArray();
@@ -318,6 +319,8 @@ final class Platform {
       }
       case "permission":
         c.requestPermissions(new String[]{"android.permission."+r.getString(1)},r.getInt(2));break;
+      case "permissionCalendar":
+        c.permissionCalendar();break;
       case "notification":
         if(Build.VERSION.SDK_INT>=33&&!c.granted("POST_NOTIFICATIONS"))
           c.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},12);

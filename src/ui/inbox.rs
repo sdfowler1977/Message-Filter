@@ -125,6 +125,9 @@ impl Ui<'_> {
             chips.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
         }
         let mut n = vec![line(chips)];
+        if !flag(&self.p["primary"]) && search.is_empty() && matches!(s(&self.nav["page"]), "" | "Inbox") {
+            n.push(primary("Make Spam Denied your default texting app", json!(["requestRole"])));
+        }
         let named = if search.is_empty() {
             json!([])
         } else {

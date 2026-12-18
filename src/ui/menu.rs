@@ -45,7 +45,9 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Reply library · saved replies", "Automations", "autoLibrary", ""),
     ("Automation simulator · try a message", "Automations", "autoSim", ""),
     ("Optional: hide numbers, links and emails from AI models on other computers · privacy mask", "AI › AI responses", "settingsGroup", "AI responses"),
+    ("Default texting app", "Settings", "requestRole", ""),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
+    ("AI reply pace / cooldown", "AI › AI responses", "aiPace", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
     ("Models · configured model, on-device, providers", "AI", "models", ""),
     ("Background & models", "AI", "background", ""),
@@ -68,6 +70,9 @@ fn count(n: i64, what: &str) -> String {
 }
 fn on_off(v: &str) -> &'static str {
     if v == "on" { "On" } else { "Off" }
+}
+pub(super) fn pace_text(sec: i64) -> String {
+    if sec <= 0 { "instant (0s)".to_owned() } else if sec == 60 { "60s (1 min)".to_owned() } else { format!("{sec}s") }
 }
 pub(super) fn limit_text(n: i64) -> String {
     if n == 0 { "unlimited".into() } else { n.to_string() }
@@ -104,9 +109,10 @@ impl Ui<'_> {
         let ai_on = self.query("SELECT count(*) FROM conversations WHERE ai_takeover_mode!='OFF'", json!([]))?;
         let model = if s(&self.p["connection"]).is_empty() { "on-device model".to_owned() } else { s(&self.p["connection"]).to_owned() };
         let ai = format!(
-            "AI on in {} · {model} · {} in a row",
+            "AI on in {} · {model} · {} in a row · {} cooldown",
             count(num(&ai_on[0][0]), "conversation"),
-            limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))
+            limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3)),
+            pace_text(self.p["aiCooldownSec"].as_i64().unwrap_or(60))
         );
         Ok((filter, message, ai))
     }
@@ -194,6 +200,11 @@ impl Ui<'_> {
                     vec![
                         line(vec![field("q", "Search all settings", "", "single"), button("Search", json!(["settingsSearch"]))]),
                         button("Set up with AI assistant", json!(["assistantSetup", ""])),
+                        row(
+                            "Default texting app",
+                            if flag(&self.p["primary"]) { "Default SMS app".into() } else { "Not default · Tap to set as default SMS app".into() },
+                            json!(["requestRole"]),
+                        ),
                         row("Filter", f, json!(["settingsGroup", "Filter"])),
                         row("Message", m, json!(["settingsGroup", "Message"])),
                         row("AI", ai, json!(["settingsGroup", "AI"])),
@@ -320,6 +331,7 @@ impl Ui<'_> {
                         note("Off by default. When on, the AI leaves texts with one-time codes, account, card, payment or bank words, or 4–8 digit numbers for you, and the conversation shows why."),
                         self.toggle("aiMask", "Optional: hide numbers, links and emails from AI models on other computers", false),
                         link(&format!("AI replies in a row: {}", limit_text(self.p["aiMaxReplies"].as_i64().unwrap_or(3))), "aiLimit"),
+                        link(&format!("AI reply pace / cooldown: {}", pace_text(self.p["aiCooldownSec"].as_i64().unwrap_or(60))), "aiPace"),
                     ],
                     "Category handling" => {
                         let mut n = vec![note("Which categories the AI may answer automatically in conversations where AI is on. Codes, bank and payment texts follow the skip setting under AI responses.")];

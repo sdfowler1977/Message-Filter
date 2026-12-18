@@ -303,19 +303,54 @@ Automations    {} on of {} · {} scheduled{}{}",
                 }
             }
             "aiLimit" => {
-                let now = self.p["aiMaxReplies"].as_i64().unwrap_or(3);
+                let now = self.p["aiMaxReplies"].as_i64().unwrap_or(3).max(0);
                 self.show(
                     "AI replies in a row",
                     vec![
-                        json!(["slider", "aiLimitValue", "Replies before the AI pauses (0 is unlimited)", 0, 20, now, ""]),
+                        json!(["slider", "aiLimitValue", "Replies before the AI pauses (0 is unlimited)", 0, 100, now.min(100), ""]),
+                        field("aiLimitCustom", "Or enter any exact max (0 = unlimited)", "", "digits"),
                         primary("Save", json!(["aiLimitSet", null])),
-                        note("After this many AI replies without a reply from you, the AI pauses and says so in the conversation."),
+                        button("Set to Unlimited (0)", json!(["aiLimitSet", 0])),
+                        note("After this many AI replies without a reply from you, the AI pauses and says so in the conversation. Set to 0 for unlimited."),
                     ],
                 );
             }
             "aiLimitSet" => {
-                let n = if a[1].is_number() { a[1].clone() } else { json!(self.fields["aiLimitValue"].as_i64().unwrap_or(3).clamp(0, 20)) };
+                let custom = s(&self.fields["aiLimitCustom"]).trim().parse::<i64>().ok().map(|x| x.max(0));
+                let n = if a[1].is_number() {
+                    json!(a[1].as_i64().unwrap_or(0).max(0))
+                } else if let Some(c) = custom {
+                    json!(c)
+                } else {
+                    json!(self.fields["aiLimitValue"].as_i64().unwrap_or(3).max(0))
+                };
                 self.store(json!({"aiMaxReplies": n}))?;
+                self.close(1);
+                self.refresh();
+            }
+            "aiPace" => {
+                let now = self.p["aiCooldownSec"].as_i64().unwrap_or(60).max(0);
+                self.show(
+                    "AI reply pace & cooldown",
+                    vec![
+                        json!(["slider", "aiPaceValue", "Minimum seconds between AI replies (0 = instant)", 0, 300, now.min(300), "s"]),
+                        field("aiPaceCustom", "Or enter exact seconds (0 = instant, no cooldown)", "", "digits"),
+                        primary("Save", json!(["aiPaceSet", null])),
+                        button("Instant · 0s cooldown", json!(["aiPaceSet", 0])),
+                        note("Controls how fast Auto-reply can send consecutive replies. Set to 0 seconds for instant replies with no cooldown."),
+                    ],
+                );
+            }
+            "aiPaceSet" => {
+                let custom = s(&self.fields["aiPaceCustom"]).trim().parse::<i64>().ok().map(|x| x.max(0));
+                let sec = if a[1].is_number() {
+                    a[1].as_i64().unwrap_or(0).max(0)
+                } else if let Some(c) = custom {
+                    c
+                } else {
+                    self.fields["aiPaceValue"].as_i64().unwrap_or(60).max(0)
+                };
+                self.store(json!({"aiCooldownSec": sec}))?;
                 self.close(1);
                 self.refresh();
             }
