@@ -118,32 +118,23 @@ public final class MediaFiles extends ContentProvider {
         if(q.moveToFirst())current=q.getLong(0);
       }
       boolean fromKnown=from!=null&&from.matches("[+0-9() .-]{3,}")&&!"Carrier".equals(from);
+      // Full participant set: From + To + Cc, keyed by the last 10 digits.
       LinkedHashSet<String> candidates=new LinkedHashSet<>();
       LinkedHashSet<String> recipients=new LinkedHashSet<>();
-      if(fromKnown)candidates.add(DispatchJob.norm(from));
+      LinkedHashSet<String> candKeys=new LinkedHashSet<>();
+      if(fromKnown){candidates.add(DispatchJob.norm(from));candKeys.add(addrKey(DispatchJob.norm(from)));}
       if(pdu!=null)for(String k:new String[]{"to","cc"}){
         JSONArray arr=pdu.optJSONArray(k);
         if(arr!=null)for(int i=0;i<arr.length();i++){
           String n=arr.optString(i,"");
-          if(n.matches("[+0-9() .-]{3,}")){recipients.add(DispatchJob.norm(n));candidates.add(DispatchJob.norm(n));}
+          if(n.matches("[+0-9() .-]{3,}")){
+            String nn=DispatchJob.norm(n);
+            recipients.add(addrKey(nn));candidates.add(nn);candKeys.add(addrKey(nn));
+          }
         }
       }
-      // Group only when the PDU lists another recipient besides the user: one To address is a
-      // one-to-one MMS (that address is the user).
-      boolean group=recipients.size()>=2&&candidates.size()>1;
-      if(!group){
-        // One-to-one: keep the thread Core.insert stored; only fill it in when it is missing.
-        if(current==0&&fromKnown){
-          long t=Core.threadOf(from);
-          if(t>0)db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{t,mid});
-        }
-        return;
-      }
-      LinkedHashSet<String> candKeys=new LinkedHashSet<>();
-      for(String n:candidates)candKeys.add(addrKey(n));
-      // Match an existing group thread in our own members table: its member set must be a subset
-      // of the candidates, allowing at most one extra candidate (the user's own number, which
-      // cannot be stripped reliably without phone-number permissions).
+      // Always look for an existing group thread first, whatever To+Cc holds: its members must all
+      // be among the participants, with at most one extra participant (the user's own number).
       long tid=0;int best=-1;
       java.util.Map<Long,LinkedHashSet<String>> groups=new java.util.LinkedHashMap<>();
       try(Cursor q=db.rawQuery("SELECT thread,address FROM members WHERE thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)",null)){
@@ -157,32 +148,44 @@ public final class MediaFiles extends ContentProvider {
       for(java.util.Map.Entry<Long,LinkedHashSet<String>> e:groups.entrySet()){
         LinkedHashSet<String> set=e.getValue();
         if(set.size()<2||!candKeys.containsAll(set))continue;
-        if(candKeys.size()-set.size()>1)continue;
+        if(candKeys.size()<set.size()||candKeys.size()-set.size()>1)continue;
         if(set.size()>best){best=set.size();tid=e.getKey();}
       }
-      LinkedHashSet<String> others=new LinkedHashSet<>(candidates);
-      boolean matched=tid>0;
-      if(matched){
-        // Keep the existing group's member list as it is; never add the user's own number to it.
-        LinkedHashSet<String> set=groups.get(tid);
-        for(String n:new ArrayList<>(others))if(!set.contains(addrKey(n)))others.remove(n);
-      }
-      if(tid<=0){
-        // New group: strip the user's own number only if the SIM reports it, then ask Android.
-        try{
-          android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
-          java.util.List<android.telephony.SubscriptionInfo> sims=sm==null?null:sm.getActiveSubscriptionInfoList();
-          if(sims!=null)for(android.telephony.SubscriptionInfo si:sims){
-            String own=si.getNumber();
-            if(own!=null&&!own.isEmpty()){String k=addrKey(DispatchJob.norm(own));for(String n:new ArrayList<>(others))if(addrKey(n).equals(k))others.remove(n);}
-          }
-        }catch(Exception ignored){}
-        if(others.size()>1)try{tid=Telephony.Threads.getOrCreateThreadId(c,others);}catch(Exception ignored){}
-      }
-      if(tid<=0)tid=current;
       if(tid>0){
+        // Existing group: use its thread; leave its members untouched.
         db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{tid,mid});
-        for(String n:others)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{tid,n});
+        return;
+      }
+      // No existing group. Create a new group thread only when To+Cc lists >= 2 addresses and the
+      // user's own number is known and was actually stripped, so the participants are verified.
+      LinkedHashSet<String> ownKeys=new LinkedHashSet<>();
+      try{
+        android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
+        java.util.List<android.telephony.SubscriptionInfo> sims=sm==null?null:sm.getActiveSubscriptionInfoList();
+        if(sims!=null)for(android.telephony.SubscriptionInfo si:sims){
+          String own=si.getNumber();
+          if(own!=null&&!own.isEmpty())ownKeys.add(addrKey(DispatchJob.norm(own)));
+        }
+      }catch(Exception ignored){}
+      LinkedHashSet<String> others=new LinkedHashSet<>();
+      boolean stripped=false;
+      for(String n:candidates){
+        if(ownKeys.contains(addrKey(n)))stripped=true;else others.add(n);
+      }
+      LinkedHashSet<String> otherKeys=new LinkedHashSet<>();
+      for(String n:others)otherKeys.add(addrKey(n));
+      if(recipients.size()>=2&&!ownKeys.isEmpty()&&stripped&&otherKeys.size()>=2){
+        try{tid=Telephony.Threads.getOrCreateThreadId(c,others);}catch(Exception ignored){}
+        if(tid>0){
+          db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{tid,mid});
+          for(String n:others)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{tid,n});
+        }
+        return;
+      }
+      // Otherwise leave the stored thread alone (fill it only if missing).
+      if(current==0&&fromKnown){
+        long f=Core.threadOf(from);
+        if(f>0)db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{f,mid});
       }
     }catch(Exception ignored){}
   }

@@ -122,39 +122,168 @@ fn parse_from(b: &[u8]) -> Option<String> {
     }
     None
 }
-// Every address carried by a header field (To 0x97, Cc 0x82), "/TYPE=PLMN" stripped.
-fn parse_addrs(b: &[u8], field: u8) -> Vec<String> {
-    let mut out = vec![];
-    // Headers end at Content-Type (0x84); never scan into the multipart/body bytes, where a
-    // stray 0x97/0x82 could look like a recipient. (Byte 1 is the message type, so start at 2.)
-    let limit = b.iter().enumerate().skip(2).find(|(_, &x)| x == 0x84).map(|(i, _)| i).unwrap_or(b.len()).min(8192);
-    let mut i = 2;
-    while i + 1 < limit {
-        if b[i] == field {
-            let mut p = i + 1;
-            let (start, end);
-            if b[p] < 32 && p + 1 < b.len() {
-                let vlen = b[p] as usize;
-                p += 1;
-                if vlen >= 2 && b[p] == 0x80 {
-                    p += 1;
-                }
-                start = p;
-                end = (i + 1 + 1 + vlen).min(b.len());
-            } else {
-                start = p;
-                end = b[start..].iter().position(|&x| x == 0).map(|e| start + e).unwrap_or(b.len());
-            }
-            if let Ok(s) = std::str::from_utf8(&b[start.min(b.len())..end]) {
-                let clean = s.split("/TYPE=").next().unwrap_or(s).trim().trim_start_matches('\u{7f}').to_string();
-                if !clean.is_empty() && clean.len() < 64 && !out.contains(&clean) {
-                    out.push(clean);
-                }
-            }
-        }
-        i += 1;
+fn cstr_end(b: &[u8], p: usize) -> Option<usize> {
+    b.get(p..)?.iter().position(|&x| x == 0).map(|n| p + n + 1)
+}
+// Value-length = short-length | (0x1F Length-quote Uintvar). Returns the value start and end.
+fn value_len(b: &[u8], p: usize) -> Option<(usize, usize)> {
+    let first = *b.get(p)?;
+    if first <= 30 {
+        let start = p + 1;
+        Some((start, start.checked_add(first as usize)?))
+    } else if first == 31 {
+        let mut q = p + 1;
+        let n = uint(&b, &mut q)?;
+        Some((q, q.checked_add(n)?))
+    } else {
+        None
     }
-    out
+}
+// Skip one encoded-string-value: text-string, or value-length + charset + text.
+fn skip_encoded(b: &[u8], p: usize) -> Option<usize> {
+    let first = *b.get(p)?;
+    if first <= 31 {
+        let (_, end) = value_len(b, p)?;
+        Some(end)
+    } else {
+        cstr_end(b, p)
+    }
+}
+// Decode an encoded-string-value address, "/TYPE=PLMN" stripped.
+fn read_encoded(b: &[u8], p: usize) -> Option<(String, usize)> {
+    let first = *b.get(p)?;
+    let (mut start, end) = if first <= 31 {
+        let (mut s0, end) = value_len(b, p)?;
+        if s0 < end && b[s0] >= 0x80 {
+            s0 += 1; // charset short-integer
+        }
+        (s0, end)
+    } else {
+        (p, cstr_end(b, p)?.saturating_sub(1))
+    };
+    if start < end && b[start] == 0x7f {
+        start += 1; // quote
+    }
+    let raw = b.get(start.min(end)..end)?;
+    let text = String::from_utf8_lossy(raw);
+    let clean = text.split("/TYPE=").next().unwrap_or("").trim_end_matches('\0').trim().to_string();
+    let next = if first <= 31 { end } else { end + 1 };
+    Some((clean, next))
+}
+// Long-integer: short-length followed by that many octets.
+fn skip_long_int(b: &[u8], p: usize) -> Option<usize> {
+    let n = *b.get(p)? as usize;
+    if n > 30 {
+        return None;
+    }
+    Some(p + 1 + n)
+}
+// Safe generic WAP-209 value skipper for unknown header fields.
+fn skip_generic(b: &[u8], p: usize) -> Option<usize> {
+    let first = *b.get(p)?;
+    if first <= 31 {
+        let (_, end) = value_len(b, p)?;
+        Some(end)
+    } else if first >= 0x80 {
+        Some(p + 1)
+    } else {
+        cstr_end(b, p)
+    }
+}
+// Every address carried by To (0x97) and Cc (0x82), found by walking the WAP-209 headers
+// field by field from byte 0 and stopping at Content-Type (0x84). Body bytes are never read.
+fn header_addrs(b: &[u8]) -> (Vec<String>, Vec<String>) {
+    let mut to = vec![];
+    let mut cc = vec![];
+    if b.first() != Some(&0x8c) {
+        return (to, cc);
+    }
+    let mut p = 0usize;
+    while p < b.len() && p < 8192 {
+        let field = b[p];
+        if field < 0x80 {
+            break; // not a well-known header field; stop rather than guess
+        }
+        if field == 0x84 {
+            break; // Content-Type: headers end here
+        }
+        p += 1;
+        let next = match field {
+            0x97 | 0x82 | 0x81 => {
+                let Some((addr, n)) = read_encoded(b, p) else { break };
+                if !addr.is_empty() && addr.len() < 64 {
+                    let list = if field == 0x82 { &mut cc } else if field == 0x97 { &mut to } else { &mut cc };
+                    if field != 0x81 && !list.contains(&addr) {
+                        list.push(addr);
+                    }
+                }
+                Some(n)
+            }
+            // value-length encoded values
+            0x89 | 0x88 | 0x87 | 0x96 | 0x93 | 0xa0 | 0xa1 => match value_len(b, p) {
+                Some((_, end)) if b[p] <= 31 => Some(end),
+                _ => skip_encoded(b, p),
+            },
+            // long-integer
+            0x85 | 0x8e => skip_long_int(b, p),
+            // single short-integer
+            0x8c | 0x8d | 0x86 | 0x8f | 0x90 | 0x95 | 0x91 | 0x94 | 0x92 | 0x99 | 0x9a | 0x9b | 0x9d => {
+                Some(p + 1)
+            }
+            // Message-Class: token short-integer or text-string
+            0x8a => {
+                if b.get(p).is_some_and(|&x| x >= 0x80) { Some(p + 1) } else { cstr_end(b, p) }
+            }
+            // NUL-terminated text-string
+            0x98 | 0x8b | 0x83 => cstr_end(b, p),
+            _ => skip_generic(b, p),
+        };
+        match next {
+            Some(n) if n > p && n <= b.len() => p = n,
+            _ => break,
+        }
+    }
+    (to, cc)
+}
+// Offset of the real Content-Type header found by walking fields; None if the walk desyncs.
+fn content_type_pos(b: &[u8]) -> Option<usize> {
+    if b.first() != Some(&0x8c) {
+        return None;
+    }
+    let mut p = 0usize;
+    while p < b.len() && p < 8192 {
+        let field = b[p];
+        if field < 0x80 {
+            return None;
+        }
+        if field == 0x84 {
+            return Some(p);
+        }
+        p += 1;
+        let next = match field {
+            0x97 | 0x82 | 0x81 => read_encoded(b, p).map(|(_, n)| n),
+            0x89 | 0x88 | 0x87 | 0x96 | 0x93 | 0xa0 | 0xa1 => match value_len(b, p) {
+                Some((_, end)) if b[p] <= 31 => Some(end),
+                _ => skip_encoded(b, p),
+            },
+            0x85 | 0x8e => skip_long_int(b, p),
+            0x8c | 0x8d | 0x86 | 0x8f | 0x90 | 0x95 | 0x91 | 0x94 | 0x92 | 0x99 | 0x9a | 0x9b | 0x9d => Some(p + 1),
+            0x8a => {
+                if b.get(p).is_some_and(|&x| x >= 0x80) { Some(p + 1) } else { cstr_end(b, p) }
+            }
+            0x98 | 0x8b | 0x83 => cstr_end(b, p),
+            _ => skip_generic(b, p),
+        };
+        match next {
+            Some(n) if n > p && n <= b.len() => p = n,
+            _ => return None,
+        }
+    }
+    None
+}
+fn parse_addrs(b: &[u8], field: u8) -> Vec<String> {
+    let (to, cc) = header_addrs(b);
+    if field == 0x82 { cc } else { to }
 }
 fn parse(b: &[u8]) -> Option<V> {
     let from = parse_from(b).unwrap_or_default();
@@ -176,6 +305,11 @@ fn parse(b: &[u8]) -> Option<V> {
             }
         }
     } else if b.starts_with(&[0x8c, 0x84]) {
+        if let Some(i) = content_type_pos(b) {
+            if let Some(parts) = multipart(b, i + 1) {
+                return Some(json!({"parts":parts,"from":from,"to":parse_addrs(b,0x97),"cc":parse_addrs(b,0x82)}));
+            }
+        }
         for (i, &tag) in b.iter().enumerate().take(65536).skip(2) {
             if tag == 0x84 {
                 if let Some(parts) = multipart(b, i + 1) {
@@ -368,4 +502,148 @@ fn v012_addresses_after_content_type_are_ignored() {
     // Only the real header recipients survive; the fake body ones are ignored.
     assert_eq!(parse_addrs(&only_body, 0x97), vec!["+17025550101".to_string(), "+17025550102".to_string()]);
     assert!(parse_addrs(&only_body, 0x82).is_empty());
+}
+
+// Last 10 digits of an address (same key as MediaFiles.addrKey), so +1/formatting differences match.
+pub fn addr_key(n: &str) -> String {
+    let d: String = n.chars().filter(|c| c.is_ascii_digit()).collect();
+    if d.len() > 10 { d[d.len() - 10..].to_string() } else if d.is_empty() { n.trim().to_string() } else { d }
+}
+#[derive(Debug, PartialEq)]
+pub enum GroupMatch {
+    /// An existing group thread in members matched the participants.
+    Existing(i64),
+    /// No existing group; a new group thread may be created from these verified participants.
+    NewGroup(Vec<String>),
+    /// Leave the stored thread unchanged.
+    Keep,
+}
+/// Participant-matching rule used by MediaFiles.resolveMmsThread.
+/// candidates: From + To + Cc (normalized). recipients: To + Cc. groups: existing multi-member
+/// threads (thread, member addresses). own: the user's own numbers, if readable.
+pub fn match_group(
+    candidates: &[String],
+    recipients: &[String],
+    groups: &[(i64, Vec<String>)],
+    own: &[String],
+) -> GroupMatch {
+    let keys = |v: &[String]| -> Vec<String> {
+        let mut o: Vec<String> = vec![];
+        for x in v {
+            let k = addr_key(x);
+            if !k.is_empty() && !o.contains(&k) {
+                o.push(k);
+            }
+        }
+        o
+    };
+    let cand = keys(candidates);
+    let rec = keys(recipients);
+    let ownk = keys(own);
+    let mut best: Option<(i64, usize)> = None;
+    for (tid, members) in groups {
+        let mk = keys(members);
+        if mk.len() < 2 || !mk.iter().all(|k| cand.contains(k)) {
+            continue;
+        }
+        if cand.len() < mk.len() || cand.len() - mk.len() > 1 {
+            continue;
+        }
+        if best.map_or(true, |(_, n)| mk.len() > n) {
+            best = Some((*tid, mk.len()));
+        }
+    }
+    if let Some((tid, _)) = best {
+        return GroupMatch::Existing(tid);
+    }
+    let stripped = cand.iter().any(|k| ownk.contains(k));
+    let others: Vec<String> = cand.iter().filter(|k| !ownk.contains(k)).cloned().collect();
+    if rec.len() >= 2 && !ownk.is_empty() && stripped && others.len() >= 2 {
+        return GroupMatch::NewGroup(others);
+    }
+    GroupMatch::Keep
+}
+
+#[cfg(test)]
+fn v013_pdu(headers: &[u8], body_extra: &[u8]) -> Vec<u8> {
+    // Real encoded send request turned into a retrieve-conf, with extra headers (and extra body
+    // bytes) spliced in before Content-Type.
+    let mut text = b"Group photo".to_vec();
+    text.extend_from_slice(body_extra);
+    let text = String::from_utf8_lossy(&text).to_string();
+    let mut b = encode(&json!({"to":["+15555550000"],"text":text,"id":"T9"}), &[]).unwrap();
+    b[1] = 0x84;
+    // Drop the encoder's own To header, keep everything else, insert our headers before Content-Type.
+    let to_at = b.iter().position(|&x| x == 0x97).unwrap();
+    let to_end = to_at + 1 + b[to_at + 1..].iter().position(|&x| x == 0).unwrap() + 1;
+    b.drain(to_at..to_end);
+    let ct = content_type_pos(&b).unwrap();
+    b.splice(ct..ct, headers.iter().copied());
+    b
+}
+#[test]
+fn v013_header_walker_skips_values_and_stops_at_content_type() {
+    let mut h = vec![];
+    // Date whose long-integer bytes contain 0x84 and 0x97.
+    h.extend_from_slice(&[0x85, 0x04, 0x65, 0x84, 0x97, 0x34]);
+    // Subject (encoded-string) containing 0x84, 0x82 and 0x97 bytes.
+    let subj = b"x\x84\x82\x97y";
+    h.push(0x96);
+    h.push(subj.len() as u8);
+    h.extend_from_slice(subj);
+    h.extend_from_slice(b"\x97+17025550101/TYPE=PLMN\0");
+    h.extend_from_slice(b"\x97+17025550102/TYPE=PLMN\0");
+    h.extend_from_slice(b"\x82+17025550103/TYPE=PLMN\0");
+    h.extend_from_slice(&[0x86, 0x81]);
+    let body = b"hi\x97+19995550199/TYPE=PLMN\0\x82+19995550198/TYPE=PLMN\0\x84";
+    let b = v013_pdu(&h, body);
+    let r = parse(&b).expect("retrieve conf parses");
+    assert_eq!(r["to"], json!(["+17025550101", "+17025550102"]), "{r}");
+    assert_eq!(r["cc"], json!(["+17025550103"]), "{r}");
+    // Charset-prefixed encoded-string To value is decoded too.
+    let mut h2 = vec![];
+    let addr = b"\xea+17025550104/TYPE=PLMN\0";
+    h2.push(0x97);
+    h2.push((addr.len()) as u8);
+    h2.extend_from_slice(addr);
+    let r2 = parse(&v013_pdu(&h2, b"hello")).unwrap();
+    assert_eq!(r2["to"], json!(["+17025550104"]), "{r2}");
+}
+#[test]
+fn v013_group_participant_matching_cases() {
+    use GroupMatch::*;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let groups = vec![(42i64, s(&["+17025550101", "7025550102"]))];
+    let own = s(&["+17025550999"]);
+    // 1. 3-person group, carrier includes the user's own number in To.
+    assert_eq!(
+        match_group(&s(&["+17025550101", "+17025550102", "7025550999"]), &s(&["+17025550102", "7025550999"]), &groups, &[]),
+        Existing(42)
+    );
+    // 2. 3-person group, carrier omits the user's own number from To.
+    assert_eq!(
+        match_group(&s(&["+17025550101", "+17025550102"]), &s(&["+17025550102"]), &groups, &[]),
+        Existing(42)
+    );
+    // 3. 1:1 MMS (From sender, To user) does not match a group.
+    assert_eq!(
+        match_group(&s(&["+17025550101", "+17025550999"]), &s(&["+17025550999"]), &groups, &own),
+        Keep
+    );
+    assert_eq!(match_group(&s(&["+17025550101"]), &s(&[]), &groups, &[]), Keep);
+    // 4. Unknown new group when the user's own number is unavailable: keep stored thread.
+    assert_eq!(
+        match_group(&s(&["+17025550107", "+17025550108", "+17025550999"]), &s(&["+17025550108", "+17025550999"]), &[], &[]),
+        Keep
+    );
+    // Unknown new group with the own number known and stripped: verified new group.
+    assert_eq!(
+        match_group(&s(&["+17025550107", "+17025550108", "+17025550999"]), &s(&["+17025550108", "+17025550999"]), &[], &own),
+        NewGroup(s(&["7025550107", "7025550108"]))
+    );
+    // Own number known but not among the candidates: not verified, keep.
+    assert_eq!(
+        match_group(&s(&["+17025550107", "+17025550108"]), &s(&["+17025550107", "+17025550108"]), &[], &own),
+        Keep
+    );
 }
