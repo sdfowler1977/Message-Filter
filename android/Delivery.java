@@ -136,6 +136,10 @@ public final class Delivery extends BroadcastReceiver {
 
   // Picture and group messages: Rust builds the M-Send.req, Android's MMS service sends it.
   static void sendMms(Context c,JSONArray to,String text,long thread)throws Exception{
+    sendMms(c,to,text,thread,p.getInt("defaultSim",-1));
+  }
+  // sub chooses the SIM (the user's selected default SIM unless a scheduled send names one).
+  static void sendMms(Context c,JSONArray to,String text,long thread,int sub)throws Exception{
     if(!primary(c))throw new Exception("Choose Spam Denied as the default SMS app to send picture and group messages");
     JSONArray nums=new JSONArray();Set<String> set=new TreeSet<>();
     for(int i=0;i<to.length();i++){
@@ -173,7 +177,7 @@ public final class Delivery extends BroadcastReceiver {
     p.edit().remove("attachFile").remove("attachType").remove("attachName").apply();
     Intent result=new Intent(c,Delivery.class).setData(Uri.parse("localfilter://mms/"+id)).putExtra("id",id).putExtra("uri","").putExtra("count",1);
     try{
-      SmsManager.getDefault().sendMultimediaMessage(c,MediaFiles.uri(c,now+".send"),null,null,
+      smsManager(c,sub).sendMultimediaMessage(c,MediaFiles.uri(c,now+".send"),null,null,
         PendingIntent.getBroadcast(c,0,result,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT));
     }catch(Exception e){finish(c,id,null,false);throw e;}
     refresh(c);

@@ -4,6 +4,18 @@ const FEEDS:[(&str,&str);3]=[
  ("FCC · latest 50,000 complaints","https://opendata.fcc.gov/resource/vakf-fz8e.csv?%24select=caller_id_number&%24order=issue_date%20DESC&%24limit=50000"),
  ("Castle · disposable numbers","https://raw.githubusercontent.com/castle/disposable-phone-numbers/master/disposable-phone-numbers.txt")];
 const MODES: [&str; 3] = ["OFF", "DRAFT_ONLY", "AUTO_REPLY"];
+// Recent thread messages for the AI Copilot, each with the text extracted from its
+// attachments (PDF, DOCX, transcripts…), so the Copilot can read attached documents.
+const COPILOT_RECENT_6: &str = "SELECT m.body,m.source,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) FROM messages m WHERE m.sender=? ORDER BY m.stamp DESC,m.id DESC LIMIT 6";
+const COPILOT_RECENT_12: &str = "SELECT m.body,m.source,(SELECT group_concat('[Attachment ' || a.name || ': ' || substr(a.text,1,2000) || ']',char(10)) FROM attachments a WHERE a.message_id=m.id AND length(a.text)>0) FROM messages m WHERE m.sender=? ORDER BY m.stamp DESC,m.id DESC LIMIT 12";
+fn copilot_line(who: &str, r: &V) -> String {
+    let att = s(&r[2]).trim();
+    if att.is_empty() {
+        format!("{who}: {}", s(&r[0]))
+    } else {
+        format!("{who}: {}\n{att}", s(&r[0]))
+    }
+}
 impl Ui<'_> {
     pub(super) fn phone(&mut self, a: &V) -> Result {
         let cmd = s(&a[0]);
@@ -142,13 +154,13 @@ impl Ui<'_> {
   required(&dest,"Choose a conversation first")?;
   let name=self.title_of(&dest).unwrap_or_else(|_|dest.clone());
   let cfg=self.call(json!(["agentRead",dest])).unwrap_or_else(|_|json!(["OFF","","","","", ""]));
-  let recent=self.query("SELECT body,source FROM messages WHERE sender=? ORDER BY stamp DESC,id DESC LIMIT 6",json!([dest])).unwrap_or_else(|_|json!([]));
+  let recent=self.query(COPILOT_RECENT_6,json!([dest])).unwrap_or_else(|_|json!([]));
   let mut ctx_lines=vec![];
   let mut rvec=items(&recent).to_vec();
   rvec.reverse();
   for r in &rvec {
    let who=if s(&r[1])=="Sent"{"Me"}else{name.as_str()};
-   ctx_lines.push(format!("{who}: {}",s(&r[0])));
+   ctx_lines.push(copilot_line(who,r));
   }
   let n=vec![
    accent(format!("Discussing thread with {name}")),
@@ -169,13 +181,14 @@ impl Ui<'_> {
   let prompt=s(&self.fields["prompt"]).trim().to_owned();
   required(&prompt,"Type a question or tell the AI what you want to say")?;
   let mut chat=items(&self.nav["copilotChat"]).to_vec();
-  let recent=self.query("SELECT body,source FROM messages WHERE sender=? ORDER BY stamp DESC,id DESC LIMIT 12",json!([dest])).unwrap_or_else(|_|json!([]));
+  let recent=self.query(COPILOT_RECENT_12,json!([dest])).unwrap_or_else(|_|json!([]));
   let mut rvec=items(&recent).to_vec();
   rvec.reverse();
   let mut transcript=String::new();
   for r in &rvec {
    let who=if s(&r[1])=="Sent"{"Me"}else{"Them"};
-   transcript.push_str(&format!("{who}: {}\n",s(&r[0])));
+   transcript.push_str(&copilot_line(who,r));
+   transcript.push('\n');
   }
   let mut tone_ctx=String::new();
   if self.p["aiLearnTone"]!=false {
@@ -238,7 +251,7 @@ impl Ui<'_> {
   }
   required(&dir,"Type your direction for the AI first")?;
   let route=if connection.is_empty(){String::new()}else{connection};
-  self.call(json!(["agentWrite",dest,"AUTO",dir,route]))?;
+  self.call(json!(["agentWrite",dest,"AUTO_REPLY",dir,route]))?;
   self.close(1);
   self.refresh();
   self.toast("Auto-reply enabled with your direction")

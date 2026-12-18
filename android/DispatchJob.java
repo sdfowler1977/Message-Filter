@@ -64,6 +64,12 @@ public final class DispatchJob extends JobService {
         case "schedule":schedule(c);break;
         case "aiNote":status(c,r.getString(1),r.getString(2));break;
         case "send":Delivery.sendNow(c,r.getString(1),r.getString(2));break;
+        // Group (and picture) sends from scheduled sends and automations.
+        case "sendMms":{
+          if(r.length()>4)Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3),r.getInt(4));
+          else Delivery.sendMms(c,r.getJSONArray(1),r.getString(2),r.getLong(3));
+          break;
+        }
         // Automation sends: chat apps through their own reply action, texts on the chosen SIM.
         case "engineSend":{
           JSONObject o=r.getJSONObject(1);String text=o.getString("text");

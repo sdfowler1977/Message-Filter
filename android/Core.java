@@ -291,7 +291,10 @@ class Core {
     }
     JSONObject d;
     boolean sms = src.equals("SMS");
-    Boolean prior = sms ? Smart.replied(c, sender, stamp, -1) : null;
+    // Live inbound MMS (WAP push) goes through the same delivery/AI pipeline as SMS once
+    // MediaFiles.Received has downloaded it and extracted the attachment text.
+    boolean mms = src.equals("MMS") && notify;
+    Boolean prior = sms || mms ? Smart.replied(c, sender, stamp, -1) : null;
     try {
       d = sms ? Smart.classify(a(sender, body, "sms"), prior, "")
           : (JSONObject) invoke("classify", "message", a(sender, body, "chat"));
@@ -317,8 +320,11 @@ class Core {
       db.beginTransaction();
       try {
         id = insert(sender, body, stamp, src, d, 0, cat == 4 && on("archive") ? 1 : 0);
-        if (sms) Smart.remember(id, prior, d);
+        if (sms || mms) Smart.remember(id, prior, d);
         if(sms && id>=0 && notify)db.execSQL("INSERT INTO delivery VALUES(?,?)",new Object[]{id,d.getLong("deadline")});
+        // Held until the download finishes (MediaFiles.Received calls finishMessage); the far
+        // deadline only lets the delivery job release it if the download never completes.
+        if(mms && id>=0)db.execSQL("INSERT OR REPLACE INTO delivery VALUES(?,?)",new Object[]{id,System.currentTimeMillis()+600_000L});
         if (deliver && id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
         db.setTransactionSuccessful();
       } finally {
@@ -330,20 +336,20 @@ class Core {
     }
     if (id < 0) return;
     // Automations see every stored message; held texts run after their review in "finish".
-    if(!(sms && notify)){
+    if(!(sms && notify) && !mms){
       final long stored=id;
       DispatchJob.sms.execute(()->{try{DispatchJob.change(c,a("engine",stored));refresh(c);}catch(Exception e){error(c,e);}});
     }
-    if(sms){
+    if(sms || mms){
       try{
-        db.execSQL("UPDATE thread_meta SET archived=0 WHERE thread_key=? AND archived=1",new Object[]{sender});
-        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{sender});
+        db.execSQL("UPDATE thread_meta SET archived=0 WHERE thread_key=? AND archived=1",new Object[]{DispatchJob.norm(sender)});
+        db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{mms?DispatchJob.norm(sender):sender});
       }catch(Exception ignored){}
     }
     if(sms && notify){
       if(wait){DispatchJob.schedule(c);Smart.drain(c);}
       else DispatchJob.finishMessage(c,id);
-    } else if(notify) alert(c,id,sender,body,cat);
+    } else if(notify && !mms) alert(c,id,sender,body,cat);
     refresh(c);
   }
 

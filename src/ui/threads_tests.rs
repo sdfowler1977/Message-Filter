@@ -1322,3 +1322,74 @@ fn v008_multi_select_category_chips_searchbar_appearance_copilot_and_tone_learni
     assert!(ptext.contains("Short, casual, direct"), "Includes explicit tone notes");
     assert!(ptext.contains("Negotiate car salesman down to $27,500"), "Includes per-person goal & vibe");
 }
+
+#[test]
+fn v009_copilot_auto_reply_mode_and_attachment_text() {
+    let phone = Phone::new();
+    let mid = phone.text(ALICE, "See attached quote", 2000, "MMS", 0);
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'quote.pdf','application/pdf','2.att','Invoice total is $950',2000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    // Copilot screen shows the extracted attachment text in its recent context
+    let view = phone.screen(json!(["copilot", ALICE]), json!({"thread": ALICE, "source": "SMS"}), json!({}), json!({})).unwrap();
+    assert!(view.to_string().contains("Invoice total is $950"), "Copilot context includes attachment text: {view}");
+    // copilotAsk sends the attachment text to the model
+    phone.calls.borrow_mut().clear();
+    phone.screen(json!(["copilotAsk", ALICE]), json!({"thread": ALICE, "source": "SMS"}), json!({}), json!({"prompt": "What do they mean?"})).unwrap();
+    let ask = phone.calls.borrow().iter().find(|c| c[0] == "copilotReply").cloned().expect("copilotReply called");
+    assert!(s(&ask[2]).contains("[Attachment quote.pdf: Invoice total is $950]"), "copilotAsk prompt includes attachment text: {}", ask[2]);
+    // "Auto-reply with this direction" stores the real AUTO_REPLY mode and the direction
+    phone.screen(json!(["copilotAuto", ALICE]), json!({"thread": ALICE, "source": "SMS"}), json!({}), json!({"prompt": "Keep it playful"})).unwrap();
+    let cfg = phone.background(json!(["agentRead", ALICE]), json!({}));
+    assert_eq!(cfg[0], "AUTO_REPLY", "copilotAuto must write AUTO_REPLY, got {cfg}");
+    assert_eq!(cfg[1], "Keep it playful");
+    let policy = crate::run(&json!({"op":"reply_policy","mode":cfg[0],"number":ALICE,"body":"Dinner Friday?","category":0,"latest":true,"now":1,"streak":0,"primary":true})).unwrap();
+    assert_eq!(policy["allowed"], true, "AUTO_REPLY passes reply_policy: {policy}");
+    assert_eq!(policy["auto"], true, "AUTO_REPLY sends automatically: {policy}");
+}
+
+#[test]
+fn v009_incoming_mms_finish_triggers_ai_reply_after_attachment_extraction() {
+    let phone = Phone::new();
+    // Core.receive stores the live MMS placeholder, its decision, and holds it in delivery
+    let mid = phone.text(ALICE, "Multimedia message downloading…", 3000, "MMS", 0);
+    phone.db.execute("INSERT INTO delivery VALUES(?,?)", rusqlite::params![mid, 603000]).unwrap();
+    phone.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    // MediaFiles.Received updates the body and stores extracted attachment text, then finishMessage
+    phone.db.execute("UPDATE messages SET body='Here is the contract' WHERE id=?", rusqlite::params![mid]).unwrap();
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?,'contract.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','3.1','Lease ends March 31',3000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    phone.calls.borrow_mut().clear();
+    phone.background(json!(["finish", mid]), json!({"primary": true, "hold": true}));
+    let left: i64 = phone.db.query_row("SELECT count(*) FROM delivery WHERE id=?", rusqlite::params![mid], |r| r.get(0)).unwrap();
+    assert_eq!(left, 0, "finish releases the held MMS");
+    let queued: i64 = phone.db.query_row("SELECT count(*) FROM replies WHERE phone=? AND id=?", rusqlite::params![ALICE, mid], |r| r.get(0)).unwrap();
+    assert_eq!(queued, 1, "incoming MMS with attachment queues an AI reply");
+    // The generated prompt carries the extracted document text
+    let step = phone.background(json!(["step", [ALICE, mid, phone.background(json!(["agentRead", ALICE]), json!({}))[6], ""], null]), json!({"primary": true}));
+    assert!(step.to_string().contains("Lease ends March 31"), "AI prompt includes MMS attachment text: {step}");
+}
+
+#[test]
+fn v009_group_scheduled_send_passes_selected_sim_to_send_mms() {
+    let phone = Phone::new();
+    let now = 1_797_541_200_000i64;
+    phone.db.execute("INSERT INTO members(thread,number) VALUES(42,?1),(42,?2)", rusqlite::params![ALICE, BOB]).unwrap();
+    phone.db.execute(
+        "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created,error) VALUES('group:42',42,'Dinner at 7',?1,2,'pending',?1,'')",
+        rusqlite::params![now - 500],
+    ).unwrap();
+    let mut sent_sub = V::Null;
+    let _ = crate::ui::delivery::work(&json!({"action":["engineTimers"],"now":now,"engine":{}}), &mut |cmd| {
+        match cmd[0].as_str().unwrap_or("") {
+            "query" => Ok(phone.sql(s(&cmd[1]), &cmd[2])),
+            "exec" => { phone.exec(s(&cmd[1]), &cmd[2]); Ok(json!(true)) }
+            "sendMms" => { sent_sub = cmd.get(4).cloned().unwrap_or(V::Null); Ok(json!(true)) }
+            _ => Ok(json!(true)),
+        }
+    }).unwrap();
+    assert_eq!(sent_sub, json!(2), "group scheduled send passes its SIM subscription");
+}

@@ -154,7 +154,12 @@ public final class MediaFiles extends ContentProvider {
           if(mid>0){
             DispatchJob.finishMessage(c,mid);
           }
-        }catch(Exception e){p.edit().putString("mms"+stamp,"Download or format error").apply();error(c,e);}
+        }catch(Exception e){
+          p.edit().putString("mms"+stamp,"Download or format error").apply();error(c,e);
+          try(Cursor q=db.rawQuery("SELECT id FROM messages WHERE stamp=? AND source='MMS' LIMIT 1",new String[]{Long.toString(stamp)})){
+            if(q.moveToFirst())DispatchJob.finishMessage(c,q.getLong(0));
+          }catch(Exception ignored){}
+        }
         finally{Core.refresh(c);result.finish();}
       });
     }

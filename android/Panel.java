@@ -38,6 +38,8 @@ public class Panel extends Activity {
     int b=(int)(Color.blue(c1)+(Color.blue(c2)-Color.blue(c1))*t);
     return Color.rgb(r,g,b);
   }
+  // Secondary text (timestamps, attachment previews) on a bubble: the readable ink at 80% alpha.
+  static int secondaryInk(int bg){return (contrastInk(bg)&0x00ffffff)|0xcc000000;}
   static int contrastInk(int bg){
     double lum=(0.299*Color.red(bg)+0.587*Color.green(bg)+0.114*Color.blue(bg))/255.0;
     return lum>0.55?0xff101824:0xffeef5fc;
@@ -564,6 +566,8 @@ public class Panel extends Activity {
   }
   ListView list;Rows rows;
   EditText composerField;String composerKey;
+  // Debounced composer draft save; cancelled on Send so sent text is never written back as a draft.
+  Runnable pendingDraft;int draftGen;String draftPendingText,draftPendingThread;
   // Voice typing: the phone's own speech recognizer, offline when the phone supports it.
   void attach(){
     Intent i=new Intent(Intent.ACTION_GET_CONTENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
@@ -1124,7 +1128,7 @@ public class Panel extends Activity {
               play.setOnClickListener(vw->safe(()->event(f,a("playAudio",apath))));
               b.addView(play);
               if(!atxt.isEmpty()){
-                TextView tr=label("Transcript: "+atxt,13,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
+                TextView tr=label("Transcript: "+atxt,13,secondaryInk(bColor));tr.setMaxWidth(max);b.addView(tr);
               }
             }else if(amime.startsWith("image/")){
               try{
@@ -1162,7 +1166,7 @@ public class Panel extends Activity {
               b.addView(doc);
               if(!atxt.isEmpty()){
                 String ex=atxt.length()>140?atxt.substring(0,140)+"…":atxt;
-                TextView tr=label(ex,12,0xddeef5fc);tr.setMaxWidth(max);b.addView(tr);
+                TextView tr=label(ex,12,secondaryInk(bColor));tr.setMaxWidth(max);b.addView(tr);
               }
             }
           }
@@ -1178,7 +1182,7 @@ public class Panel extends Activity {
           }
         }
         String status=n.optString(6);
-        TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,out?0xccffffff:(n.getInt(4)==4?tint[4]:SOFT));
+        TextView time=label(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(2)))+(status.isEmpty()?"":"   ·   "+status),11,(n.getInt(4)==4&&!out)?tint[4]:secondaryInk(bColor));
         b.addView(time);
         b.setOnClickListener(v->safe(()->event(f,n.getJSONArray(5))));
         b.setOnLongClickListener(v->{safe(()->event(f,n.getJSONArray(5)));return true;});
@@ -1195,20 +1199,25 @@ public class Panel extends Activity {
           composerField=field(n.getString(2),initDraft);composerField.setMaxLines(5);
           composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
           if(!draftThread.isEmpty()){
-            final Runnable[] pendingDraft=new Runnable[1];
             composerField.addTextChangedListener(new TextWatcher(){
               public void beforeTextChanged(CharSequence s,int st,int c,int a){}
               public void onTextChanged(CharSequence s,int st,int b,int c){}
               public void afterTextChanged(Editable s){
                 final String txt=s.toString();
-                if(pendingDraft[0]!=null)uiHandler.removeCallbacks(pendingDraft[0]);
-                pendingDraft[0]=()->io.execute(()->{
-                  try{
-                    db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{draftThread});
-                    db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,draftThread});
-                  }catch(Exception ignored){}
-                });
-                uiHandler.postDelayed(pendingDraft[0],500);
+                if(pendingDraft!=null)uiHandler.removeCallbacks(pendingDraft);
+                final int gen=++draftGen;
+                draftPendingText=txt;draftPendingThread=draftThread;
+                pendingDraft=()->{
+                  pendingDraft=null;draftPendingText=null;
+                  io.execute(()->{
+                    if(gen!=draftGen)return;
+                    try{
+                      db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{draftThread});
+                      db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,draftThread});
+                    }catch(Exception ignored){}
+                  });
+                };
+                uiHandler.postDelayed(pendingDraft,500);
               }
             });
           }
@@ -1221,7 +1230,7 @@ public class Panel extends Activity {
         if(n.length()>5)row.addView(iconButton("attach","Attach a picture or file",()->event(f,n.getJSONArray(5))));
         weight(row,composerField);
         row.addView(iconButton("mic","Voice typing",()->event(f,n.getJSONArray(4))));
-        ImageButton send=iconButton("send","Send",()->event(f,n.getJSONArray(3)));
+        ImageButton send=iconButton("send","Send",()->{cancelPendingDraft();event(f,n.getJSONArray(3));});
         send.setColorFilter(AQUA);row.addView(send);
         String file=n.optString(6,"");
         if(file.isEmpty()||file.equals("null"))return row;
@@ -1327,7 +1336,24 @@ public class Panel extends Activity {
       finally{syncing.set(false);}
     });
   }
+  void cancelPendingDraft(){
+    if(pendingDraft!=null)uiHandler.removeCallbacks(pendingDraft);
+    pendingDraft=null;draftPendingText=null;draftGen++;
+  }
+  // Write a typed-but-not-yet-saved draft right away (leaving the app or pressing Back).
+  void flushPendingDraft(){
+    if(pendingDraft==null)return;
+    uiHandler.removeCallbacks(pendingDraft);
+    pendingDraft=null;
+    final String txt=draftPendingText,thread=draftPendingThread;draftPendingText=null;
+    if(txt==null||thread==null)return;
+    try{
+      db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{thread});
+      db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,thread});
+    }catch(Exception ignored){}
+  }
   public void onPause() {
+    flushPendingDraft();
     active = false;
     Smart.visible = false;
     ReviewJob.scheduleIfNeeded(this);
@@ -1338,6 +1364,7 @@ public class Panel extends Activity {
 
 
   public void onBackPressed(){
+    flushPendingDraft();
     if(!stack.isEmpty())dismiss(top());
     else safe(()->event(home,a("back")));
   }

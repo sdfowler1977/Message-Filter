@@ -317,7 +317,7 @@ pub(super) fn work(v: &V, host: &mut Host<'_>) -> Result<V> {
                             if to.is_empty() {
                                 Err("Group has no members".to_string())
                             } else {
-                                (rt.host)(json!(["sendMms", to, body, gt]))
+                                (rt.host)(json!(["sendMms", to, body, gt, sub]))
                             }
                         } else {
                             (rt.host)(json!(["engineSend", {"channel":"sms","source":"SMS","to":phone,"key":phone,"text":body,"sub":sub,"thread":tid,"sender":phone}]))
