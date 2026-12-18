@@ -125,7 +125,9 @@ fn parse_from(b: &[u8]) -> Option<String> {
 // Every address carried by a header field (To 0x97, Cc 0x82), "/TYPE=PLMN" stripped.
 fn parse_addrs(b: &[u8], field: u8) -> Vec<String> {
     let mut out = vec![];
-    let limit = b.len().min(8192);
+    // Headers end at Content-Type (0x84); never scan into the multipart/body bytes, where a
+    // stray 0x97/0x82 could look like a recipient. (Byte 1 is the message type, so start at 2.)
+    let limit = b.iter().enumerate().skip(2).find(|(_, &x)| x == 0x84).map(|(i, _)| i).unwrap_or(b.len()).min(8192);
     let mut i = 2;
     while i + 1 < limit {
         if b[i] == field {
@@ -344,4 +346,26 @@ fn v011_retrieve_conf_exposes_to_and_cc_recipients() {
     let r = parse(&b).unwrap();
     assert_eq!(r["to"], json!(["+17025550101", "+17025550102"]), "To recipients are exposed: {r}");
     assert_eq!(r["cc"], json!([]));
+}
+
+#[test]
+fn v012_addresses_after_content_type_are_ignored() {
+    let spec = json!({"to":["+17025550101","+17025550102"],"text":"Group photo","type":"image/jpeg","id":"T3"});
+    // Fake recipients hidden in the text body, which sits after Content-Type.
+    let text = "Hi\u{97}+19995550199/TYPE=PLMN\0\u{82}+19995550198/TYPE=PLMN\0";
+    let mut b = encode(&json!({"to":spec["to"],"text":text,"id":"T3"}), &[]).unwrap();
+    b[1] = 0x84;
+    let ct = b.iter().enumerate().skip(2).find(|(_, &x)| x == 0x84).unwrap().0;
+    assert!(b[ct + 1..].windows(2).any(|w| w[0] == 0x97));
+    let r = parse(&b).unwrap();
+    assert_eq!(r["to"], json!(["+17025550101", "+17025550102"]), "body bytes must not inject To: {r}");
+    assert_eq!(r["cc"], json!([]), "body bytes must not inject Cc: {r}");
+    assert_eq!(parse_addrs(&b, 0x97), vec!["+17025550101".to_string(), "+17025550102".to_string()]);
+    assert!(parse_addrs(&b, 0x82).is_empty());
+    // A body that is nothing but fake address headers yields no recipients.
+    let mut only_body = b[..ct + 1].to_vec();
+    only_body.extend_from_slice(b"\x97+19995550199\0\x82+19995550198\0");
+    // Only the real header recipients survive; the fake body ones are ignored.
+    assert_eq!(parse_addrs(&only_body, 0x97), vec!["+17025550101".to_string(), "+17025550102".to_string()]);
+    assert!(parse_addrs(&only_body, 0x82).is_empty());
 }

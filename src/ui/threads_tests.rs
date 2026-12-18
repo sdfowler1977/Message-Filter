@@ -1508,3 +1508,23 @@ fn v010_scheduled_send_stores_chosen_default_sim() {
     let sub: i64 = phone.db.query_row("SELECT sub FROM scheduled_sends WHERE phone=?1", rusqlite::params![ALICE], |r| r.get(0)).unwrap();
     assert_eq!(sub, 3, "scheduled send stores the chosen default SIM");
 }
+
+#[test]
+fn v012_group_mms_thread_resolution_source_guards() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/android/MediaFiles.java")).unwrap();
+    let body = &src[src.find("static void resolveMmsThread(").unwrap()..];
+    let body = &body[..body.find("static void unarchiveMms(").unwrap()];
+    assert!(!src.contains("content://mms\""), "arrival-time content://mms lookup must be removed");
+    assert!(!body.contains("date=?"), "no timestamp lookup of the MMS thread");
+    assert!(body.contains("SELECT thread,address FROM members WHERE thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)"), "matches existing group threads in members");
+    assert!(body.contains("candKeys.containsAll(set)") && body.contains("candKeys.size()-set.size()>1"), "subset match allowing one extra candidate (own number)");
+    assert!(body.contains("if(current==0&&fromKnown)") && body.contains("Core.threadOf(from)"), "1:1 keeps Core.insert thread unless it is 0");
+    let one_to_one = &body[..body.find("LinkedHashSet<String> candKeys").unwrap()];
+    assert!(!one_to_one.contains("getNumber"), "group detection must not depend on the SIM number");
+    let matched = body.find("if(set.size()>best)").unwrap();
+    let fallback = body.find("getOrCreateThreadId").unwrap();
+    assert!(matched < fallback, "existing members match is tried before getOrCreateThreadId");
+    let resolve = src.find("resolveMmsThread(c,mid,from,pdu);").unwrap();
+    let unarchive = src.find("unarchiveMms(mid,from);").unwrap();
+    assert!(resolve < unarchive, "thread resolved before unarchive");
+}

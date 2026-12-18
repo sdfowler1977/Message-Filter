@@ -103,47 +103,86 @@ public final class MediaFiles extends ContentProvider {
   }
   // Find the Android thread this MMS belongs to from its real participants (From, To, Cc),
   // store it on the message, and record group members so group threads are recognized.
-  static void resolveMmsThread(Context c,long mid,String from,JSONObject pdu,long stamp){
+  // Compare addresses by their digits (last 10), so +1, formatting and normalization differences match.
+  static String addrKey(String n){
+    String d=n==null?"":n.replaceAll("[^0-9]","");
+    return d.length()>10?d.substring(d.length()-10):(d.isEmpty()&&n!=null?n.trim():d);
+  }
+  // Find the thread this MMS belongs to from its real participants (From, To, Cc),
+  // store it on the message, and record group members so group threads are recognized.
+  static void resolveMmsThread(Context c,long mid,String from,JSONObject pdu){
     if(mid<=0)return;
     try{
-      long tid=0;
-      try(Cursor q=c.getContentResolver().query(Uri.parse("content://mms"),new String[]{"thread_id"},"date=? OR date=?",
-          new String[]{Long.toString(stamp/1000),Long.toString(stamp)},"date DESC LIMIT 1")){
-        if(q!=null&&q.moveToFirst())tid=q.getLong(0);
-      }catch(Exception ignored){}
-      LinkedHashSet<String> people=new LinkedHashSet<>();
+      long current=0;
+      try(Cursor q=db.rawQuery("SELECT thread FROM messages WHERE id=?",new String[]{Long.toString(mid)})){
+        if(q.moveToFirst())current=q.getLong(0);
+      }
+      boolean fromKnown=from!=null&&from.matches("[+0-9() .-]{3,}")&&!"Carrier".equals(from);
+      LinkedHashSet<String> candidates=new LinkedHashSet<>();
       LinkedHashSet<String> recipients=new LinkedHashSet<>();
-      if(from!=null&&from.matches("[+0-9() .-]{3,}"))people.add(DispatchJob.norm(from));
+      if(fromKnown)candidates.add(DispatchJob.norm(from));
       if(pdu!=null)for(String k:new String[]{"to","cc"}){
         JSONArray arr=pdu.optJSONArray(k);
         if(arr!=null)for(int i=0;i<arr.length();i++){
           String n=arr.optString(i,"");
-          if(n.matches("[+0-9() .-]{3,}")){recipients.add(DispatchJob.norm(n));people.add(DispatchJob.norm(n));}
+          if(n.matches("[+0-9() .-]{3,}")){recipients.add(DispatchJob.norm(n));candidates.add(DispatchJob.norm(n));}
         }
       }
-      // Drop the user's own numbers; they are never listed as members.
-      try{
-        android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
-        java.util.List<android.telephony.SubscriptionInfo> sims=sm==null?null:sm.getActiveSubscriptionInfoList();
-        if(sims!=null)for(android.telephony.SubscriptionInfo si:sims){
-          String own=si.getNumber();
-          if(own!=null&&!own.isEmpty())people.remove(DispatchJob.norm(own));
-        }
-      }catch(Exception ignored){}
       // Group only when the PDU lists another recipient besides the user: one To address is a
-      // one-to-one MMS (that address is the user), two or more means a group.
-      boolean group=recipients.size()>=2&&people.size()>1;
-      if(group&&people.size()>1){
-        try{tid=Telephony.Threads.getOrCreateThreadId(c,people);}catch(Exception ignored){}
+      // one-to-one MMS (that address is the user).
+      boolean group=recipients.size()>=2&&candidates.size()>1;
+      if(!group){
+        // One-to-one: keep the thread Core.insert stored; only fill it in when it is missing.
+        if(current==0&&fromKnown){
+          long t=Core.threadOf(from);
+          if(t>0)db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{t,mid});
+        }
+        return;
+      }
+      LinkedHashSet<String> candKeys=new LinkedHashSet<>();
+      for(String n:candidates)candKeys.add(addrKey(n));
+      // Match an existing group thread in our own members table: its member set must be a subset
+      // of the candidates, allowing at most one extra candidate (the user's own number, which
+      // cannot be stripped reliably without phone-number permissions).
+      long tid=0;int best=-1;
+      java.util.Map<Long,LinkedHashSet<String>> groups=new java.util.LinkedHashMap<>();
+      try(Cursor q=db.rawQuery("SELECT thread,address FROM members WHERE thread IN (SELECT thread FROM members GROUP BY thread HAVING count(*)>1)",null)){
+        while(q.moveToNext()){
+          long g=q.getLong(0);
+          LinkedHashSet<String> set=groups.get(g);
+          if(set==null){set=new LinkedHashSet<>();groups.put(g,set);}
+          set.add(addrKey(q.getString(1)));
+        }
+      }
+      for(java.util.Map.Entry<Long,LinkedHashSet<String>> e:groups.entrySet()){
+        LinkedHashSet<String> set=e.getValue();
+        if(set.size()<2||!candKeys.containsAll(set))continue;
+        if(candKeys.size()-set.size()>1)continue;
+        if(set.size()>best){best=set.size();tid=e.getKey();}
+      }
+      LinkedHashSet<String> others=new LinkedHashSet<>(candidates);
+      boolean matched=tid>0;
+      if(matched){
+        // Keep the existing group's member list as it is; never add the user's own number to it.
+        LinkedHashSet<String> set=groups.get(tid);
+        for(String n:new ArrayList<>(others))if(!set.contains(addrKey(n)))others.remove(n);
       }
       if(tid<=0){
-        try(Cursor q=db.rawQuery("SELECT thread FROM messages WHERE id=?",new String[]{Long.toString(mid)})){
-          if(q.moveToFirst())tid=q.getLong(0);
-        }
+        // New group: strip the user's own number only if the SIM reports it, then ask Android.
+        try{
+          android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
+          java.util.List<android.telephony.SubscriptionInfo> sims=sm==null?null:sm.getActiveSubscriptionInfoList();
+          if(sims!=null)for(android.telephony.SubscriptionInfo si:sims){
+            String own=si.getNumber();
+            if(own!=null&&!own.isEmpty()){String k=addrKey(DispatchJob.norm(own));for(String n:new ArrayList<>(others))if(addrKey(n).equals(k))others.remove(n);}
+          }
+        }catch(Exception ignored){}
+        if(others.size()>1)try{tid=Telephony.Threads.getOrCreateThreadId(c,others);}catch(Exception ignored){}
       }
+      if(tid<=0)tid=current;
       if(tid>0){
         db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{tid,mid});
-        if(group)for(String n:people)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{tid,n});
+        for(String n:others)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{tid,n});
       }
     }catch(Exception ignored){}
   }
@@ -197,7 +236,7 @@ public final class MediaFiles extends ContentProvider {
           // A download that lands after the 10-minute hold already released the message must be
           // processed again on its real content: put it back in delivery.
           if(mid>0)db.execSQL("INSERT OR IGNORE INTO delivery VALUES(?,?)",new Object[]{mid,System.currentTimeMillis()});
-          resolveMmsThread(c,mid,from,pdu,stamp);
+          resolveMmsThread(c,mid,from,pdu);
           unarchiveMms(mid,from);
           for(int i=0;i<list.length();i++){
             JSONArray pt=list.getJSONArray(i);
