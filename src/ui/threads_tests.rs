@@ -1461,6 +1461,42 @@ fn v010_mms_placeholder_completed_and_failed_downloads() {
 }
 
 #[test]
+fn v011_late_mms_download_after_hold_expiry_is_processed() {
+    let phone = Phone::new();
+    let mid = phone.text(ALICE, "Multimedia message downloading…", 3000, "MMS", 0);
+    phone.db.execute("UPDATE messages SET seen=0 WHERE id=?1", rusqlite::params![mid]).unwrap();
+    phone.db.execute("INSERT INTO delivery VALUES(?1, 603000)", rusqlite::params![mid]).unwrap();
+    phone.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    // 10-minute hold runs out before the download reports back: marked failed, released, no AI reply.
+    let _ = v010_finish(&phone, mid, 700_000);
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM delivery WHERE id=?", mid), 0, "expired hold deletes delivery");
+    let reason: String = phone.db.query_row("SELECT reason FROM messages WHERE id=?1", rusqlite::params![mid], |r| r.get(0)).unwrap();
+    assert_eq!(reason, "MMS download failed");
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM replies WHERE id=?", mid), 0);
+
+    // The real download then arrives (MediaFiles.Received success path): real body replaces the
+    // placeholder, the failed reason is cleared, attachment text is stored, delivery is re-inserted.
+    phone.db.execute(
+        "UPDATE messages SET body='Here is the signed lease',reason=CASE WHEN reason='MMS download failed' THEN 'MMS received' ELSE reason END,seen=0 WHERE id=?1",
+        rusqlite::params![mid],
+    ).unwrap();
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?1,'lease.pdf','application/pdf','9.1','Rent is 1450 due on the first',3000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    phone.db.execute("INSERT OR IGNORE INTO delivery VALUES(?1, 700500)", rusqlite::params![mid]).unwrap();
+    let calls = v010_finish(&phone, mid, 700_500);
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM delivery WHERE id=?", mid), 0, "late download is released after processing");
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM replies WHERE id=?", mid), 1, "late successful download queues the AI reply");
+    assert!(calls.iter().any(|c| c[0] == "alert"), "late successful download alerts");
+    let cfg = phone.background(json!(["agentRead", ALICE]), json!({}));
+    let step = phone.background(json!(["step", [ALICE, mid, cfg[6], ""], null]), json!({"primary": true}));
+    assert!(step.to_string().contains("Rent is 1450 due on the first"), "AI prompt includes late attachment text: {step}");
+    let body: String = phone.db.query_row("SELECT body FROM messages WHERE id=?1", rusqlite::params![mid], |r| r.get(0)).unwrap();
+    assert_eq!(body, "Here is the signed lease");
+}
+
+#[test]
 fn v010_scheduled_send_stores_chosen_default_sim() {
     let phone = Phone::new();
     phone.screen(

@@ -122,6 +122,38 @@ fn parse_from(b: &[u8]) -> Option<String> {
     }
     None
 }
+// Every address carried by a header field (To 0x97, Cc 0x82), "/TYPE=PLMN" stripped.
+fn parse_addrs(b: &[u8], field: u8) -> Vec<String> {
+    let mut out = vec![];
+    let limit = b.len().min(8192);
+    let mut i = 2;
+    while i + 1 < limit {
+        if b[i] == field {
+            let mut p = i + 1;
+            let (start, end);
+            if b[p] < 32 && p + 1 < b.len() {
+                let vlen = b[p] as usize;
+                p += 1;
+                if vlen >= 2 && b[p] == 0x80 {
+                    p += 1;
+                }
+                start = p;
+                end = (i + 1 + 1 + vlen).min(b.len());
+            } else {
+                start = p;
+                end = b[start..].iter().position(|&x| x == 0).map(|e| start + e).unwrap_or(b.len());
+            }
+            if let Ok(s) = std::str::from_utf8(&b[start.min(b.len())..end]) {
+                let clean = s.split("/TYPE=").next().unwrap_or(s).trim().trim_start_matches('\u{7f}').to_string();
+                if !clean.is_empty() && clean.len() < 64 && !out.contains(&clean) {
+                    out.push(clean);
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
 fn parse(b: &[u8]) -> Option<V> {
     let from = parse_from(b).unwrap_or_default();
     if b.starts_with(&[0x8c, 0x82]) {
@@ -138,14 +170,14 @@ fn parse(b: &[u8]) -> Option<V> {
                 && s.bytes().all(|x| x.is_ascii_graphic())
                 && !s.contains('@')
             {
-                return Some(json!({"location":s,"from":from}));
+                return Some(json!({"location":s,"from":from,"to":parse_addrs(b,0x97),"cc":parse_addrs(b,0x82)}));
             }
         }
     } else if b.starts_with(&[0x8c, 0x84]) {
         for (i, &tag) in b.iter().enumerate().take(65536).skip(2) {
             if tag == 0x84 {
                 if let Some(parts) = multipart(b, i + 1) {
-                    return Some(json!({"parts":parts,"from":from}));
+                    return Some(json!({"parts":parts,"from":from,"to":parse_addrs(b,0x97),"cc":parse_addrs(b,0x82)}));
                 }
             }
         }
@@ -302,4 +334,14 @@ fn mms_parts() {
         parse(b"\x8c\x82\x83http://mmsc/123\0").unwrap()["location"],
         "http://mmsc/123"
     );
+}
+
+#[test]
+fn v011_retrieve_conf_exposes_to_and_cc_recipients() {
+    let spec = json!({"to":["+17025550101","+17025550102"],"text":"Group photo","type":"image/jpeg","id":"T2"});
+    let mut b = encode(&spec, b"\xff\xd8JPEGDATA").unwrap();
+    b[1] = 0x84;
+    let r = parse(&b).unwrap();
+    assert_eq!(r["to"], json!(["+17025550101", "+17025550102"]), "To recipients are exposed: {r}");
+    assert_eq!(r["cc"], json!([]));
 }

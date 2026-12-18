@@ -7,6 +7,7 @@ import android.database.*;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import android.provider.Telephony;
 import android.telephony.SmsManager;
 import java.io.*;
 import java.util.*;
@@ -100,6 +101,52 @@ public final class MediaFiles extends ContentProvider {
     }
     return list;
   }
+  // Find the Android thread this MMS belongs to from its real participants (From, To, Cc),
+  // store it on the message, and record group members so group threads are recognized.
+  static void resolveMmsThread(Context c,long mid,String from,JSONObject pdu,long stamp){
+    if(mid<=0)return;
+    try{
+      long tid=0;
+      try(Cursor q=c.getContentResolver().query(Uri.parse("content://mms"),new String[]{"thread_id"},"date=? OR date=?",
+          new String[]{Long.toString(stamp/1000),Long.toString(stamp)},"date DESC LIMIT 1")){
+        if(q!=null&&q.moveToFirst())tid=q.getLong(0);
+      }catch(Exception ignored){}
+      LinkedHashSet<String> people=new LinkedHashSet<>();
+      LinkedHashSet<String> recipients=new LinkedHashSet<>();
+      if(from!=null&&from.matches("[+0-9() .-]{3,}"))people.add(DispatchJob.norm(from));
+      if(pdu!=null)for(String k:new String[]{"to","cc"}){
+        JSONArray arr=pdu.optJSONArray(k);
+        if(arr!=null)for(int i=0;i<arr.length();i++){
+          String n=arr.optString(i,"");
+          if(n.matches("[+0-9() .-]{3,}")){recipients.add(DispatchJob.norm(n));people.add(DispatchJob.norm(n));}
+        }
+      }
+      // Drop the user's own numbers; they are never listed as members.
+      try{
+        android.telephony.SubscriptionManager sm=c.getSystemService(android.telephony.SubscriptionManager.class);
+        java.util.List<android.telephony.SubscriptionInfo> sims=sm==null?null:sm.getActiveSubscriptionInfoList();
+        if(sims!=null)for(android.telephony.SubscriptionInfo si:sims){
+          String own=si.getNumber();
+          if(own!=null&&!own.isEmpty())people.remove(DispatchJob.norm(own));
+        }
+      }catch(Exception ignored){}
+      // Group only when the PDU lists another recipient besides the user: one To address is a
+      // one-to-one MMS (that address is the user), two or more means a group.
+      boolean group=recipients.size()>=2&&people.size()>1;
+      if(group&&people.size()>1){
+        try{tid=Telephony.Threads.getOrCreateThreadId(c,people);}catch(Exception ignored){}
+      }
+      if(tid<=0){
+        try(Cursor q=db.rawQuery("SELECT thread FROM messages WHERE id=?",new String[]{Long.toString(mid)})){
+          if(q.moveToFirst())tid=q.getLong(0);
+        }
+      }
+      if(tid>0){
+        db.execSQL("UPDATE messages SET thread=? WHERE id=?",new Object[]{tid,mid});
+        if(group)for(String n:people)db.execSQL("INSERT OR IGNORE INTO members VALUES(?,?)",new Object[]{tid,n});
+      }
+    }catch(Exception ignored){}
+  }
   // After a download resolves the real sender, bring that conversation (or its group) back
   // out of Archive; the initial notification may have been stored under "Carrier".
   static void unarchiveMms(long mid,String sender){
@@ -126,8 +173,10 @@ public final class MediaFiles extends ContentProvider {
           p.edit().putString("mms"+stamp,"Ready").apply();
           String parsed=mms(java.nio.file.Files.readAllBytes(file(c,stamp+".pdu").toPath()));
           String from="Carrier";
+          JSONObject pdu=null;
           if(parsed!=null&&!"null".equals(parsed)){
-            String f=new JSONObject(parsed).optString("from","");
+            pdu=new JSONObject(parsed);
+            String f=pdu.optString("from","");
             if(!f.isEmpty())from=DispatchJob.norm(f);
           }
           StringBuilder textBody=new StringBuilder();
@@ -144,7 +193,11 @@ public final class MediaFiles extends ContentProvider {
             if(q.moveToFirst())mid=q.getLong(0);
           }
           if(mid<0)mid=Core.insert(from,finalBody,stamp,"MMS",j("category",0,"reason","MMS received"),0,0,0);
-          else db.execSQL("UPDATE messages SET sender=?,body=? WHERE id=?",new Object[]{from,finalBody,mid});
+          else db.execSQL("UPDATE messages SET sender=?,body=?,reason=CASE WHEN reason='MMS download failed' THEN 'MMS received' ELSE reason END WHERE id=?",new Object[]{from,finalBody,mid});
+          // A download that lands after the 10-minute hold already released the message must be
+          // processed again on its real content: put it back in delivery.
+          if(mid>0)db.execSQL("INSERT OR IGNORE INTO delivery VALUES(?,?)",new Object[]{mid,System.currentTimeMillis()});
+          resolveMmsThread(c,mid,from,pdu,stamp);
           unarchiveMms(mid,from);
           for(int i=0;i<list.length();i++){
             JSONArray pt=list.getJSONArray(i);
