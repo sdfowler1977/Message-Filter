@@ -105,7 +105,8 @@ impl Ui<'_> {
  n.push(check("peer","Use configured provider",cfg[2]==connection,V::Null));
  n.push(note(format!("When enabled, up to ten recent messages, your goal and your instructions go to {connection}. {}", if flag(&self.p["aiMask"]) { " Numbers, links and emails are hidden from it (AI settings › AI responses)." } else { "" })));
  }else{n.push(note("On-device model only. Configure another provider in Models."))}
- n.push(primary("Save for this thread",json!(["agentSave",dest,connection])));
+ let from_group=a.get(2).and_then(V::as_bool).unwrap_or(false);
+ n.push(primary("Save for this thread",json!(["agentSave",dest,connection,from_group])));
  if !s(&cfg[5]).is_empty(){n.push(button("Review draft",json!(["compose",dest,cfg[5]])))}
  self.show("Conversation agent",n)},
  "agentSave"=>{
@@ -113,7 +114,12 @@ impl Ui<'_> {
  if flag(&self.fields["peer"])&&connection!=a[2]{return Err("Connection changed. Reopen agent settings.".into())}
  let route=if flag(&self.fields["peer"]){connection}else{String::new()};
  let done=self.call(json!(["agentWrite",dest,mode,self.fields["goal"],route]))?;
- self.close(1);
+ if a.get(3).and_then(V::as_bool).unwrap_or(false){
+  self.close(2);
+  self.menu(&json!(["threadGroup","AI"]))?;
+ }else{
+  self.close(1);
+ }
  let msg=match (mode,done["queued"]==true){("OFF",_)=>"AI is off for this conversation".to_string(),(_,true)=>"AI is on. Answering the latest message now.".to_string(),_=>format!("AI is on. {}. It will answer the next message.",s(&done["reason"]).trim_end_matches('.'))};
  self.toast(&msg);self.refresh()},
  "suggest_replies"|"replyRemote"=>{

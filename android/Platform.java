@@ -296,6 +296,7 @@ final class Platform {
       case "openDial":c.startActivity(new Intent(Intent.ACTION_DIAL,Uri.parse("tel:"+r.getString(1))));break;
       case "calendarList":return CalendarBridge.list(c,r.optLong(1,0),r.optLong(2,0));
       case "calendarFreeBusy":return CalendarBridge.freeBusy(c,r.optLong(1,0),r.optLong(2,0));
+      case "calendarCanWrite":return CalendarBridge.canWrite(c);
       case "calendarCreate":return CalendarBridge.create(c,r.getString(1),r.optLong(2,0),r.optLong(3,0),r.optString(4,""),r.optString(5,""));
       case "engineTimer":DispatchJob.engineAt(c,r.getLong(1));break;
       case "transcribe":{

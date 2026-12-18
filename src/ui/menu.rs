@@ -371,7 +371,7 @@ impl Ui<'_> {
                         n.extend([
                             accent("AI mode"),
                             note(match mode { Some(m) => format!("Custom for this thread · {m}"), None => "Inherited from global · Off".to_owned() }),
-                            button("Change AI mode and goal", json!(["agent", thread])),
+                            button("Change AI mode and goal", json!(["agent", thread, true])),
                         ]);
                         if mode.is_some() {
                             n.push(button("Reset to global", json!(["threadAiOff"])));

@@ -53,7 +53,7 @@ final class CalendarBridge {
         ));
       }
     }
-    return j("ok", true, "events", events);
+    return j("ok", true, "events", events, "canWrite", canWrite(c));
   }
 
   static JSONObject freeBusy(Context c, long startMs, long endMs) throws Exception {
@@ -84,7 +84,7 @@ final class CalendarBridge {
 
   static JSONObject create(Context c, String title, long startMs, long endMs, String location, String description) throws Exception {
     if (!canWrite(c)) {
-      return j("ok", false, "error", "Calendar write permission is not granted yet.");
+      return j("ok", false, "needsPermission", true, "error", "Calendar write permission is required. Please allow Calendar access and try again.");
     }
     long calId = writableCalendarId(c);
     if (calId < 0) {

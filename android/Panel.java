@@ -490,7 +490,7 @@ public class Panel extends Activity {
     }catch(Exception e){toast("Could not open attachment: "+e.getMessage());}
   }
   void permissionCalendar(){
-    requestPermissions(new String[]{"android.permission.READ_CALENDAR","android.permission.WRITE_CALENDAR"},1);
+    requestPermissions(new String[]{"android.permission.READ_CALENDAR","android.permission.WRITE_CALENDAR"},47);
   }
   void shareGpsLocation(String thread){
     try{
@@ -1162,6 +1162,13 @@ public class Panel extends Activity {
     super.onRequestPermissionsResult(code,names,results);
     if(code==46)syncSms();
     if(code==43){safe(()->event(top(),a("check50",true)));return;}
+    if(code==47){
+      boolean granted=results.length>0;
+      for(int r:results)if(r!=0)granted=false;
+      if(granted){toast("Calendar permission granted");show();}
+      else safe(()->event(top(),a("permissionDenied")));
+      return;
+    }
     if(results.length>0&&results[0]==0){
       if(code==13)safe(()->event(top(),a("import")));
       else show();

@@ -1111,7 +1111,7 @@ fn group_node_and_swipe_settings_are_rendered_in_menus() {
 fn entity_tap_date_uses_short_title_with_location_and_otp_copies() {
     let phone = Phone::new();
     let body = "Meet me this Friday 3-5pm at 123 Broadway for the big project review and bring the blueprints";
-    let res = phone.screen(json!(["entityTap", "date", "this Friday 3-5pm", 1000, 2000, body]), json!({}), json!({}), json!({})).unwrap();
+    let _res = phone.screen(json!(["entityTap", "date", "this Friday 3-5pm", 1000, 2000, body]), json!({}), json!({}), json!({})).unwrap();
     let calls = json!(*phone.calls.borrow()).to_string();
     assert!(calls.contains("openCalendarInsert"), "{calls}");
     assert!(calls.contains("123 Broadway"), "Date tap should pass detected address as EVENT_LOCATION: {calls}");
@@ -1159,4 +1159,46 @@ fn batch_multi_select_and_retry_failed_message() {
     let _ = phone.screen(json!(["retryMessage", m3]), json!({"thread":ALICE}), json!({}), json!({})).unwrap();
     let calls = json!(*phone.calls.borrow()).to_string();
     assert!(calls.contains("Failed outgoing"), "{calls}");
+}
+
+#[test]
+fn agent_save_from_thread_group_refreshes_ai_for_this_conversation_immediately() {
+    let phone = Phone::new();
+    let state = json!({"thread": ALICE, "source": "SMS"});
+    let prefs = json!({"aiMaxReplies": 3, "manualOverride": false});
+    let page = phone.screen(json!(["threadGroup", "AI"]), state.clone(), prefs.clone(), json!({})).unwrap().to_string();
+    assert!(page.contains("Inherited from global · Off"), "{page}");
+    assert!(page.contains(r#"["agent","+17025550101",true]"#), "threadGroup AI should open agent with from_group=true: {page}");
+
+    let saved = phone.screen(
+        json!(["agentSave", ALICE, "", true]),
+        state,
+        prefs,
+        json!({"take": 2, "goal": "Help caller", "peer": false}),
+    ).unwrap();
+    let s = saved.to_string();
+    assert!(s.contains(r#"["close",2]"#), "must close both agent and stale parent sheet: {s}");
+    assert!(s.contains("AI for this conversation"), "must reopen AI for this conversation: {s}");
+    assert!(s.contains("Custom for this thread · Auto-reply"), "must immediately display Auto-reply: {s}");
+    assert!(!s.contains("Inherited from global · Off"), "must not stay stuck on Inherited from global · Off: {s}");
+}
+
+#[test]
+fn calendar_create_without_write_permission_prompts_permission_calendar() {
+    let mut prompted = false;
+    let res = crate::ui::dispatch(
+        &json!({
+            "action": ["calendarCreateSave", ALICE],
+            "state": {"thread": ALICE},
+            "prefs": {"now": 1_797_541_200_000i64},
+            "fields": {"calTitle": "Dentist", "calLocation": "", "calMins": "60"}
+        }),
+        &mut |cmd| match cmd[0].as_str().unwrap_or("") {
+            "calendarCanWrite" => Ok(json!(false)),
+            "permissionCalendar" => { prompted = true; Ok(json!(true)) }
+            _ => Ok(json!(true)),
+        },
+    ).unwrap();
+    assert!(prompted, "calendarCreateSave must trigger permissionCalendar when WRITE_CALENDAR is missing");
+    assert!(res.to_string().contains("Allow Calendar write permission"), "{res}");
 }

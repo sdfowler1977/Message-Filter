@@ -50,6 +50,20 @@ public final class Delivery extends BroadcastReceiver {
     synchronized(DispatchJob.class){DispatchJob.change(c,a("manual",number));sendNow(c,number,body);}
   }
   static void sendNow(Context c,String number,String body)throws Exception{sendNow(c,number,body,p.getInt("defaultSim",-1));}
+  // Choose subscription-bound SmsManager only when READ_PHONE_STATE is held and accepted;
+  // otherwise fall back cleanly to SmsManager.getDefault() to avoid Samsung One UI SecurityException (getGroupIdLevel1).
+  static SmsManager smsManager(Context c, int sub) {
+    if (sub >= 0
+        && c.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
+            == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+      try {
+        SmsManager svc = c.getSystemService(SmsManager.class);
+        if (svc != null) return svc.createForSubscriptionId(sub);
+      } catch (RuntimeException ignored) {}
+    }
+    return SmsManager.getDefault();
+  }
+
   // sub chooses the SIM; -1 is the phone's default for texts.
   static void sendNow(Context c,String number,String body,int sub)throws Exception{
     invoke("compose_check","number",number);
@@ -57,7 +71,7 @@ public final class Delivery extends BroadcastReceiver {
     boolean owner = primary(c);
     if (number.trim().isEmpty() || body.trim().isEmpty())
       throw new Exception("Enter a number and message");
-    SmsManager sm = sub >= 0 ? c.getSystemService(SmsManager.class).createForSubscriptionId(sub) : SmsManager.getDefault();
+    SmsManager sm = smsManager(c, sub);
     ArrayList<String> parts = sm.divideMessage(body);
     long now = System.currentTimeMillis();
     long id = insert(number, body, now, "Sent", j("category", 0, "reason", "Sending"), 1, 0);
@@ -98,8 +112,16 @@ public final class Delivery extends BroadcastReceiver {
           deliveries.add(PendingIntent.getBroadcast(c, 0, d, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_ONE_SHOT));
         }
       }
-      if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),deliveries==null?null:deliveries.get(0));
-      else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
+      try {
+        if(parts.size()==1)sm.sendTextMessage(number,null,body,callbacks.get(0),deliveries==null?null:deliveries.get(0));
+        else sm.sendMultipartTextMessage(number, null, parts, callbacks, deliveries);
+      } catch (SecurityException se) {
+        SmsManager def = SmsManager.getDefault();
+        if (sm == def) throw se;
+        ArrayList<String> defParts = def.divideMessage(body);
+        if (defParts.size() == 1) def.sendTextMessage(number, null, body, callbacks.get(0), deliveries == null ? null : deliveries.get(0));
+        else def.sendMultipartTextMessage(number, null, defParts, callbacks, deliveries);
+      }
     } catch (Exception e) {
       finish(c, id, uri, false);
       throw e;

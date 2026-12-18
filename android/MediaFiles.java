@@ -52,10 +52,17 @@ public final class MediaFiles extends ContentProvider {
       if("null".equals(parsed))throw new IOException("Unsupported carrier notification");
       String url=new JSONObject(parsed).getString("location");
       int sub=r.getInt(1);
-      SmsManager mgr=sub>=0?SmsManager.getSmsManagerForSubscriptionId(sub):SmsManager.getDefault();
+      SmsManager mgr=Delivery.smsManager(c,sub);
       Uri output=uri(c,stamp+".tmp");
       Intent result=new Intent(c,Received.class).setData(output).putExtra("stamp",stamp);
-      mgr.downloadMultimediaMessage(c,url,output,null,PendingIntent.getBroadcast(c,0,result,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT));
+      PendingIntent pi=PendingIntent.getBroadcast(c,0,result,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_ONE_SHOT);
+      try {
+        mgr.downloadMultimediaMessage(c,url,output,null,pi);
+      } catch (SecurityException se) {
+        SmsManager def=SmsManager.getDefault();
+        if (mgr==def) throw se;
+        def.downloadMultimediaMessage(c,url,output,null,pi);
+      }
     }
   }
   static JSONArray parts(Context c,long stamp)throws Exception{

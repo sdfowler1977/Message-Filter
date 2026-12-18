@@ -56,17 +56,21 @@ fn re_address() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(concat!(
-            r"(?i)\b\d{1,6}\s+(?:(?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\.?\s+)?",
+            r"(?:^|[\s,(;\n])(",
+            r"(?i:\d{1,6}[ \t]+(?:(?:N|S|E|W|NE|NW|SE|SW|North|South|East|West)\.?[ \t]+)?",
             r"(?:",
-            r"(?:Broadway|Boardwalk|Esplanade|Concourse|Embarcadero|Strand|Causeway)",
-            r"|[A-Za-z0-9][A-Za-z0-9'.\-]*(?:\s+[A-Za-z0-9][A-Za-z0-9'.\-]*){0,3}\s+",
-            r"(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|",
-            r"Court|Ct\.?|Circle|Cir\.?|Way|Place|Pl\.?|Terrace|Ter\.?|Parkway|Pkwy\.?|",
-            r"Highway|Hwy\.?|Trail|Trl\.?|Square|Sq\.?|Loop|Pass|Plaza|Plz\.?)",
+            r"(?:Broadway|Boardwalk|Esplanade|Concourse|Embarcadero|Strand|Causeway)\b",
+            r"|(?:St\.|[A-Za-z0-9][A-Za-z0-9'\-]*)(?:[ \t]+(?:St\.|[A-Za-z0-9][A-Za-z0-9'\-]*)){0,3}[ \t]+",
+            r"(?:Street|St|Avenue|Ave|Boulevard|Blvd|Road|Rd|Drive|Dr|Lane|Ln|",
+            r"Court|Ct|Circle|Cir|Way|Place|Pl|Terrace|Ter|Parkway|Pkwy|",
+            r"Highway|Hwy|Trail|Trl|Square|Sq|Loop|Pass|Plaza|Plz)\b\.?",
             r")",
-            r"(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\.?(?:\b))?",
-            r"(?:(?:,?\s+|\r?\n\s*)(?:Apt\.?|Suite|Ste\.?|Unit|Fl\.?|#)\s*[A-Za-z0-9\-]+)?",
-            r"(?:(?:,\s*|\r?\n\s*)[A-Za-z][A-Za-z .\-]{1,28},\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)?"
+            r"(?:[ \t]+(?:NE|NW|SE|SW|N|S|E|W)\.?\b)?",
+            r"(?:(?:,?[ \t]+|\r?\n[ \t]*)(?:Apt\.?|Suite|Ste\.?|Unit|Fl\.?|#)[ \t]*[A-Za-z0-9\-]+)?)",
+            r"(?:(?:,[ \t]*|\r?\n[ \t]*)[A-Za-z][A-Za-z .'\-]{1,28}(?:,[ \t]*|[ \t]+)",
+            r"(?:AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY|PR|VI|GU)\b",
+            r"(?:[ \t]+\d{5}(?:-\d{4})?\b)?)?",
+            r")"
         )).unwrap()
     })
 }
@@ -243,20 +247,7 @@ pub fn detect(text: &str, now_ms: i64, zone_min: i64) -> Vec<Entity> {
         push_ent("email", m.start(), m.end(), m.as_str().to_string(), None, None);
     }
 
-    // 3. PO Box & Street addresses (single & multi-line)
-    for m in re_pobox().find_iter(text) {
-        let raw = trim_trailing_punct(m.as_str());
-        let clean = raw.replace('\n', ", ").replace('\r', "");
-        push_ent("address", m.start(), m.start() + raw.len(), clean, None, None);
-    }
-    for m in re_address().find_iter(text) {
-        let raw = trim_trailing_punct(m.as_str());
-        if raw.len() < 6 { continue; }
-        let clean = raw.replace('\n', ", ").replace('\r', "");
-        push_ent("address", m.start(), m.start() + raw.len(), clean, None, None);
-    }
-
-    // 4. Dates & time ranges
+    // 3. Explicit calendar dates (run before addresses so years cannot be swallowed into street numbers)
     for cap in re_date_iso().captures_iter(text) {
         let m = cap.get(0).unwrap();
         let (y, mo, d): (i64, u32, u32) = (cap[1].parse().unwrap_or(cur_y), cap[2].parse().unwrap_or(0), cap[3].parse().unwrap_or(0));
@@ -289,6 +280,20 @@ pub fn detect(text: &str, now_ms: i64, zone_min: i64) -> Vec<Entity> {
         let (hh, mm) = parse_hour_min(cap.get(4).map(|x| x.as_str()), cap.get(5).map(|x| x.as_str()), cap.get(6).map(|x| x.as_str()), 9);
         let sm = to_utc_ms(days_from_civil(y, mo, d), hh, mm, zone_min);
         push_ent("date", m.start(), m.end(), m.as_str().to_string(), Some(sm), Some(sm + 3_600_000));
+    }
+
+    // 4. PO Box & Street addresses (single & multi-line)
+    for m in re_pobox().find_iter(text) {
+        let raw = trim_trailing_punct(m.as_str());
+        let clean = raw.replace('\n', ", ").replace('\r', "");
+        push_ent("address", m.start(), m.start() + raw.len(), clean, None, None);
+    }
+    for cap in re_address().captures_iter(text) {
+        let Some(m) = cap.get(1) else { continue; };
+        let raw = trim_trailing_punct(m.as_str());
+        if raw.len() < 6 { continue; }
+        let clean = raw.replace('\n', ", ").replace('\r', "");
+        push_ent("address", m.start(), m.start() + raw.len(), clean, None, None);
     }
 
     for cap in re_date_in_rel().captures_iter(text) {
@@ -424,5 +429,31 @@ mod tests {
         assert_eq!(e4.len(), 1);
         assert_eq!(e4[0].kind, "otp");
         assert_eq!(e4[0].value, "482910");
+    }
+
+    #[test]
+    fn orlando_health_exact_date_and_address_spans_without_clause_overmatch() {
+        let now = to_utc_ms(days_from_civil(2026, 12, 17), 10, 0, -300);
+        let msg1 = "The visit on Dec 4, 2026 could not be rescheduled. Please call our office.";
+        let e1 = detect(msg1, now, -300);
+        assert_eq!(e1.len(), 1, "must detect only Dec 4, 2026 and no bogus address: {e1:?}");
+        assert_eq!(e1[0].kind, "date");
+        assert_eq!(e1[0].text, "Dec 4, 2026");
+
+        let msg2 = "Your appointment is at 12:00 PM at 3531 Little Rd, TRINITY FL 34655-1811.";
+        let e2 = detect(msg2, now, -300);
+        let addrs: Vec<&Entity> = e2.iter().filter(|e| e.kind == "address").collect();
+        assert_eq!(addrs.len(), 1, "expected exactly one clean address: {e2:?}");
+        assert_eq!(addrs[0].text, "3531 Little Rd, TRINITY FL 34655-1811");
+        assert_eq!(addrs[0].value, "3531 Little Rd, TRINITY FL 34655-1811");
+        let dates: Vec<&Entity> = e2.iter().filter(|e| e.kind == "date").collect();
+        assert_eq!(dates.len(), 1, "expected 12:00 PM date/time: {e2:?}");
+        assert!(dates[0].text.contains("12:00 PM"), "{dates:?}");
+
+        let msg3 = "12:00 PM at 3531 Little Rd, TRINITY FL 34655-1811";
+        let e3 = detect(msg3, now, -300);
+        let addrs3: Vec<&Entity> = e3.iter().filter(|e| e.kind == "address").collect();
+        assert_eq!(addrs3.len(), 1, "{e3:?}");
+        assert_eq!(addrs3[0].text, "3531 Little Rd, TRINITY FL 34655-1811");
     }
 }

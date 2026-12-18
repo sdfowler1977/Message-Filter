@@ -424,6 +424,9 @@ impl Ui<'_> {
                             n.push(note(format!("• {} ({})", s(&e["title"]), s(&e["when"]))));
                         }
                     }
+                    if evs["canWrite"] == false {
+                        n.push(note("Calendar write permission is not granted yet. Tapping Create calendar event will request write access."));
+                    }
                     n.push(field("calTitle", "Event title", "", "text"));
                     n.push(field("calLocation", "Location (optional)", "", "text"));
                     n.push(field("calMins", "Starts in minutes (e.g. 60)", "60", "digits"));
@@ -560,6 +563,11 @@ impl Ui<'_> {
             }
             "calendarCreateSave" => {
                 let thread = s(&a[1]).to_owned();
+                if self.call(json!(["calendarCanWrite"])).ok() == Some(json!(false)) {
+                    self.call(json!(["permissionCalendar"]))?;
+                    self.toast("Allow Calendar write permission, then tap Create calendar event again.");
+                    return Ok(());
+                }
                 let title = s(&self.fields["calTitle"]).trim().to_owned();
                 required(&title, "Type an event title")?;
                 let loc = s(&self.fields["calLocation"]).trim().to_owned();
@@ -572,6 +580,9 @@ impl Ui<'_> {
                     self.toast("Calendar event created");
                     self.close(1);
                     self.parity(&json!(["calendarScreen", thread]))?;
+                } else if res["needsPermission"] == true {
+                    self.call(json!(["permissionCalendar"]))?;
+                    self.toast(s(&res["error"]));
                 } else {
                     self.toast(s(&res["error"]));
                 }
