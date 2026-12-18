@@ -1,0 +1,351 @@
+diff --git a/AndroidManifest.xml b/AndroidManifest.xml
+index 89bf164..a4ac512 100644
+--- a/AndroidManifest.xml
++++ b/AndroidManifest.xml
+@@ -1,4 +1,4 @@
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.filter" android:versionCode="23" android:versionName="0.01.013">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.filter" android:versionCode="24" android:versionName="0.01.014">
+ <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35"/>
+ <uses-permission android:name="android.permission.READ_CONTACTS"/>
+ <uses-permission android:name="android.permission.READ_CALENDAR"/>
+@@ -9,6 +9,7 @@
+ <uses-permission android:name="android.permission.RECEIVE_SMS"/>
+ <uses-permission android:name="android.permission.READ_SMS"/>
+ <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
++<uses-permission android:name="android.permission.WAKE_LOCK"/>
+ <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/><uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"/>
+ <uses-permission android:name="android.permission.INTERNET"/>
+diff --git a/android/Delivery.java b/android/Delivery.java
+index fab50b0..8d56e1e 100644
+--- a/android/Delivery.java
++++ b/android/Delivery.java
+@@ -284,6 +284,15 @@ public final class Delivery extends BroadcastReceiver {
+   public static final class Media extends BroadcastReceiver {
+     public void onReceive(Context c, Intent in) {
+       if (!Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION.equals(in.getAction())) return;
++      final PendingResult done = goAsync();
++      final PowerManager.WakeLock awake = DispatchJob.hold(c.getApplicationContext());
++      final Context app = c.getApplicationContext();
++      io.execute(() -> {
++        try { media(app, in); }
++        finally { DispatchJob.release(awake); done.finish(); }
++      });
++    }
++    static void media(Context c, Intent in) {
+       init(c);
+       try {
+         byte[] pdu = in.getByteArrayExtra("data");
+diff --git a/android/DispatchJob.java b/android/DispatchJob.java
+index 42a9fca..7d38dd0 100644
+--- a/android/DispatchJob.java
++++ b/android/DispatchJob.java
+@@ -138,22 +138,92 @@ public final class DispatchJob extends JobService {
+     change(c,a("finish",id));
+     refresh(c);
+   }
++  // Bounded CPU hold so receiving, AI generation and sending finish with the screen off.
++  static final long WAKE_MS=120000L;
++  static PowerManager.WakeLock hold(Context c){
++    try{
++      PowerManager pm=c.getSystemService(PowerManager.class);
++      if(pm==null)return null;
++      PowerManager.WakeLock w=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"local.filter:reply");
++      w.setReferenceCounted(false);
++      w.acquire(WAKE_MS);
++      return w;
++    }catch(RuntimeException unavailable){return null;}
++  }
++  static void release(PowerManager.WakeLock w){
++    try{if(w!=null&&w.isHeld())w.release();}catch(RuntimeException ignored){}
++  }
++  // Serializes the delivery and reply drains so an alarm and a job that both fire
++  // never process the same queued reply at the same time.
++  static final Object DRAIN=new Object();
++
++  static PendingIntent wake(Context c,int id){
++    String kind=id==DELIVERY?"delivery":"reply";
++    return PendingIntent.getBroadcast(c,id,new Intent(c,Alarm.class).setAction("local.filter.WAKE."+kind).putExtra("kind",kind),
++        PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
++  }
+   static synchronized void schedule(Context c){
+     try{
++      JobScheduler jobs=c.getSystemService(JobScheduler.class);
++      AlarmManager am=c.getSystemService(AlarmManager.class);
++      ComponentName service=new ComponentName(c,DispatchJob.class);
+       for(int id:new int[]{DELIVERY,REPLY}){
+         JSONArray q=query(id==DELIVERY?"SELECT deadline FROM delivery ORDER BY deadline LIMIT 1":"SELECT due FROM replies ORDER BY due LIMIT 1");
+-        if(q.length()==0)continue;
+-        long delay=Math.max(0,q.getJSONArray(0).getLong(0)-System.currentTimeMillis());
+-        JobInfo info=new JobInfo.Builder(id,new ComponentName(c,DispatchJob.class)).setPersisted(true)
+-          .setMinimumLatency(delay).setOverrideDeadline(delay+1500).build();
+-        if(c.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)throw new Exception("Delivery scheduler unavailable");
++        PendingIntent pi=wake(c,id);
++        if(q.length()==0){
++          if(am!=null)am.cancel(pi);
++          continue;
++        }
++        long due=q.getJSONArray(0).getLong(0);
++        long delay=Math.max(0,due-System.currentTimeMillis());
++        boolean scheduled=false;
++        // Work that is due now asks Android for expedited execution (not allowed together with persisted).
++        if(delay==0&&Build.VERSION.SDK_INT>=31){
++          try{scheduled=jobs.schedule(new JobInfo.Builder(id,service).setExpedited(true).build())==JobScheduler.RESULT_SUCCESS;}
++          catch(RuntimeException quota){scheduled=false;}
++        }
++        if(!scheduled){
++          JobInfo info=new JobInfo.Builder(id,service).setPersisted(true)
++            .setMinimumLatency(delay).setOverrideDeadline(delay+1500).build();
++          if(jobs.schedule(info)!=JobScheduler.RESULT_SUCCESS)error(c,new Exception("Delivery scheduler unavailable"));
++        }
++        // Always arm a wake-up alarm too: JobScheduler defers plain jobs while the app is
++        // backgrounded, closed or the screen is off (Doze / Samsung app sleeping).
++        if(am!=null){
++          long at=Math.max(due,System.currentTimeMillis());
++          boolean exact=false;
++          try{exact=Build.VERSION.SDK_INT<31||am.canScheduleExactAlarms();}catch(RuntimeException ignored){}
++          try{
++            if(exact)am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
++            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
++          }catch(SecurityException denied){am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);}
++        }
+       }
+     }catch(Exception e){error(c,e);}
+   }
+ 
++  // Runs every due delivery, or the next due reply step. Safe to call from the job and the alarm.
++  static void drain(Context c,boolean delivery){
++    synchronized(DRAIN){
++      try{
++        init(c);
++        String now=String.valueOf(System.currentTimeMillis());
++        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response FROM replies WHERE due<=? ORDER BY due LIMIT 1",now);
++        for(int i=0;i<list.length();i++){
++          JSONArray j=list.getJSONArray(i);
++          if(delivery){finishMessage(c,j.getLong(0));continue;}
++          try{reply(c,j);}catch(Exception e){error(c,e);}
++          finally{db.execSQL("DELETE FROM replies WHERE id=? AND generation=? AND response=?",new Object[]{j.getLong(1),j.getLong(2),j.getString(3)});}
++        }
++      }catch(Exception e){error(c,e);}
++      finally{schedule(c);}
++    }
++  }
++
+   // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
+   static void rearm(Context c){
+-    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));}catch(Exception ignored){}});
++    // Alarms do not survive a reboot or app update; re-arm pending deliveries and replies too.
++    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));schedule(c);}catch(Exception ignored){}});
+   }
+   static void engineAt(Context c,long due){
+     long delay=Math.max(0,due-System.currentTimeMillis());
+@@ -168,11 +238,36 @@ public final class DispatchJob extends JobService {
+     sms.execute(()->{try{change(c,a("engineTimers"));refresh(c);}catch(Exception e){error(c,e);}});
+   }
+   public static final class Alarm extends BroadcastReceiver{
+-    public void onReceive(Context c,Intent i){init(c);engineRun(c.getApplicationContext());}
++    public void onReceive(Context c,Intent i){
++      final Context app=c.getApplicationContext();
++      final String kind=i==null||i.getStringExtra("kind")==null?"engine":i.getStringExtra("kind");
++      final PendingResult done=goAsync();
++      final PowerManager.WakeLock w=hold(app);
++      ("delivery".equals(kind)?io:sms).execute(()->{
++        try{
++          init(app);
++          if("delivery".equals(kind))drain(app,true);
++          else if("reply".equals(kind))drain(app,false);
++          else{change(app,a("engineTimers"));refresh(app);}
++        }catch(Exception e){error(app,e);}
++        finally{
++          release(w);
++          done.finish();
++        }
++      });
++    }
+   }
+   static String model(Context c,JSONArray input)throws Exception{
+     String route=input.getString(0),prompt=input.getString(1);
+-    if(route.isEmpty())return Models.local(c,prompt,400);
++    if(route.isEmpty()){
++      try{return Models.local(c,prompt,400);}
++      catch(Exception blocked){
++        if(!Models.backgroundBlocked(blocked))throw blocked;
++        String saved=Models.savedProvider();
++        if(saved.isEmpty())throw new Exception("On-device AI is blocked by Android in the background — configure Queen or another remote model in Settings -> AI -> Models for background replies.");
++        return Models.request(saved,get("model"+saved),on("responses"),prompt,false,"*",true);
++      }
++    }
+     String provider=get("preferred");
+     return Models.request(provider,get("model"+provider),on("responses"),prompt,false,route,true);
+   }
+@@ -200,24 +295,19 @@ public final class DispatchJob extends JobService {
+     refresh(c);
+   }
+   public boolean onStartJob(JobParameters job){
+-    init(this);boolean delivery=job.getJobId()==DELIVERY;
++    init(this);
+     if(job.getJobId()==ENGINE){
+       sms.execute(()->{
++        PowerManager.WakeLock w=hold(this);
+         try{change(this,a("engineTimers"));refresh(this);}catch(Exception e){error(this,e);}
+-        finally{new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
++        finally{release(w);new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
+       });return true;
+     }
++    boolean delivery=job.getJobId()==DELIVERY;
+     (delivery?io:sms).execute(()->{
+-      try{
+-        String now=String.valueOf(System.currentTimeMillis());
+-        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response FROM replies WHERE due<=? ORDER BY due LIMIT 1",now);
+-        for(int i=0;i<list.length();i++){
+-          JSONArray j=list.getJSONArray(i);
+-          if(delivery){finishMessage(this,j.getLong(0));continue;}
+-          try{reply(this,j);}finally{db.execSQL("DELETE FROM replies WHERE id=? AND generation=? AND response=?",new Object[]{j.getLong(1),j.getLong(2),j.getString(3)});}
+-        }
+-      }catch(Exception e){error(this,e);}
+-      finally{new Handler(Looper.getMainLooper()).post(()->{jobFinished(job,false);schedule(this);});}
++      PowerManager.WakeLock w=hold(this);
++      try{drain(this,delivery);}
++      finally{release(w);new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
+     });return true;
+   }
+   public boolean onStopJob(JobParameters p){return true;}
+diff --git a/android/Incoming.java b/android/Incoming.java
+index 472c6c1..22232cf 100644
+--- a/android/Incoming.java
++++ b/android/Incoming.java
+@@ -11,6 +11,7 @@ public class Incoming extends BroadcastReceiver {
+         && (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())
+             || Delivery.primary(c))) return;
+     PendingResult done = goAsync();
++    final android.os.PowerManager.WakeLock awake = DispatchJob.hold(c.getApplicationContext());
+     new Thread(
+             () -> {
+               try {
+@@ -30,6 +31,7 @@ public class Incoming extends BroadcastReceiver {
+               } catch (Exception e) {
+                 Core.error(c, e);
+               } finally {
++                DispatchJob.release(awake);
+                 done.finish();
+               }
+             })
+diff --git a/android/MediaFiles.java b/android/MediaFiles.java
+index 6e70b6b..0855101 100644
+--- a/android/MediaFiles.java
++++ b/android/MediaFiles.java
+@@ -207,6 +207,7 @@ public final class MediaFiles extends ContentProvider {
+     public void onReceive(Context c,Intent in){
+       int code=getResultCode();long stamp=in.getLongExtra("stamp",0);
+       PendingResult result=goAsync();
++      final android.os.PowerManager.WakeLock awake=DispatchJob.hold(c.getApplicationContext());
+       io.execute(()->{
+         try{
+           init(c);File tmp=file(c,stamp+".tmp");
+@@ -275,7 +276,7 @@ public final class MediaFiles extends ContentProvider {
+             }
+           }catch(Exception ignored){}
+         }
+-        finally{Core.refresh(c);result.finish();}
++        finally{Core.refresh(c);DispatchJob.release(awake);result.finish();}
+       });
+     }
+   }
+diff --git a/android/Models.java b/android/Models.java
+index 687a57a..0819816 100644
+--- a/android/Models.java
++++ b/android/Models.java
+@@ -156,6 +156,23 @@ final class Models {
+         && (id.equals("Server") ? !get("serverUrl").isEmpty() : !get("key"+id).isEmpty());
+   }
+ 
++  // Android blocks the on-device AICore model while the app is in the background (ErrorCode 30).
++  static boolean backgroundBlocked(Throwable e) {
++    for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
++      if (t instanceof GenAiException && ((GenAiException) t).getErrorCode() == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
++        return true;
++      String m = t.getMessage();
++      if (m != null && (m.contains("Background usage is blocked") || m.contains("ErrorCode 30"))) return true;
++    }
++    return false;
++  }
++
++  // The saved remote provider (Queen server, OpenAI, Anthropic), regardless of review mode.
++  static String savedProvider() {
++    String id = get("preferred");
++    return configured(id) ? id : "";
++  }
++
+   static String connection() {
+     String id=get("preferred");
+     if (!configured(id) || get("mode").equals("local")) return "";
+@@ -181,7 +198,9 @@ final class Models {
+     String key, url;
+     synchronized (connections) {
+       if (!expected.isEmpty() && !expected.equals(connection())) throw new IOException("Connection changed");
+-      if (get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
++      // A background fallback (expected "*") may use the saved provider even when review mode is on-device only.
++      if (!"*".equals(expected) && get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
++      if ("*".equals(expected)) expected = "";
+       url = id.equals("Server") ? endpoint(get("serverUrl")) : "";
+       key = id.equals("Server") && get("key"+id).isEmpty() ? "" : token(id);
+     }
+diff --git a/pack/src/main.rs b/pack/src/main.rs
+index 4e7748c..1f2482a 100644
+--- a/pack/src/main.rs
++++ b/pack/src/main.rs
+@@ -224,7 +224,7 @@ fn both_build_paths_include_aicore_future_adapter() {
+ 
+ #[test]
+ fn published_screens_are_in_both_rust_libraries() {
+-    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied-0.01.013.apk");
++    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../distribution/Spam-Denied-0.01.014.apk");
+     let mut archive = ZipArchive::new(File::open(apk).unwrap()).unwrap();
+     let contains = |data: &[u8], key: &str| data.windows(key.len()).any(|w| w == key.as_bytes());
+     let labels = [
+diff --git a/src/ui/threads_tests.rs b/src/ui/threads_tests.rs
+index f62b17c..50e8dcd 100644
+--- a/src/ui/threads_tests.rs
++++ b/src/ui/threads_tests.rs
+@@ -1509,3 +1509,41 @@ fn v010_scheduled_send_stores_chosen_default_sim() {
+     assert_eq!(sub, 3, "scheduled send stores the chosen default SIM");
+ }
+ 
++
++#[test]
++fn background_reply_steps_run_twice_never_send_twice() {
++    // The wake-up alarm and JobScheduler can both run the same queued reply; a repeated
++    // step (same snapshot) must not generate again or send a second text.
++    let phone = Phone::new();
++    let id = phone.text(ALICE, "Are we still on for lunch?", 2000, "SMS", 0);
++    phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
++    phone.exec("INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)", &json!([ALICE, id, 0, 0]));
++    let generation = phone.background(json!(["agentRead", ALICE]), json!({}))[6].clone();
++    let job = json!([ALICE, id, generation, ""]);
++    let prompt = phone.background(json!(["step", job, null]), json!({"primary": true, "now": 1_000_000}));
++    assert!(prompt.is_array(), "first run asks for a reply: {prompt}");
++    phone.background(json!(["step", job, "[\"Yes, see you at noon.\",\"Noon works for me.\",\"Sure, lunch at noon.\"]"]), json!({"primary": true, "now": 1_000_000, "cooldownSec": 0}));
++    let again = phone.background(json!(["step", job, null]), json!({"primary": true, "now": 1_000_000}));
++    assert!(again.is_null(), "a duplicate generation step is ignored: {again}");
++    let row = phone.sql("SELECT response,due FROM replies WHERE phone=?", &json!([ALICE]));
++    assert_eq!(row[0][0], "Yes, see you at noon.", "{row}");
++    let send = json!([ALICE, id, generation, "Yes, see you at noon."]);
++    phone.calls.borrow_mut().clear();
++    phone.background(json!(["step", send, null]), json!({"primary": true, "now": 2_000_000}));
++    phone.background(json!(["step", send, null]), json!({"primary": true, "now": 2_000_000}));
++    let sends = phone.calls.borrow().iter().filter(|c| c[0] == "send").count();
++    assert_eq!(sends, 1, "the reply is sent exactly once");
++    assert_eq!(phone.sql("SELECT id FROM replies WHERE phone=?", &json!([ALICE])).as_array().unwrap().len(), 0);
++}
++
++#[test]
++fn background_wake_scheduling_is_wired_in_android_sources() {
++    let dispatch = include_str!("../../android/DispatchJob.java");
++    let manifest = include_str!("../../AndroidManifest.xml");
++    assert!(manifest.contains("android.permission.WAKE_LOCK"));
++    assert!(dispatch.contains("setExactAndAllowWhileIdle") && dispatch.contains("setAndAllowWhileIdle"));
++    assert!(dispatch.contains("setExpedited(true)"));
++    assert!(dispatch.contains("PARTIAL_WAKE_LOCK") && dispatch.contains("goAsync()"));
++    assert!(dispatch.contains("Models.backgroundBlocked"));
++    assert!(include_str!("../../android/Incoming.java").contains("DispatchJob.hold"));
++}
