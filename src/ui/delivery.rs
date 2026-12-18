@@ -86,9 +86,33 @@ impl Store<'_, '_> {
         let instructions = self.instructions(key, v);
         let sensitive = self.sensitive_rule(key, v);
         let rows = self.query(THREAD, json!([key]))?;
+        let learn = v["learnTone"] != false;
+        let thread_samples: Vec<V> = if learn {
+            self.query(
+                "SELECT body FROM messages WHERE sender=? AND source='Sent' AND length(trim(body))>1 ORDER BY stamp DESC,id DESC LIMIT 8",
+                json!([key]),
+            )
+            .ok()
+            .map(|r| items(&r).iter().map(|x| x[0].clone()).collect())
+            .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let global_samples: Vec<V> = if learn {
+            self.query(
+                "SELECT body FROM messages WHERE source='Sent' AND sender!=? AND length(trim(body))>1 ORDER BY stamp DESC,id DESC LIMIT 10",
+                json!([key]),
+            )
+            .ok()
+            .map(|r| items(&r).iter().map(|x| x[0].clone()).collect())
+            .unwrap_or_default()
+        } else {
+            vec![]
+        };
         let prompt = handle(
             &json!({"op":"draft_reply","rows":rows,"goal":cfg[1],"remote":route!="","automatic":automatic,
-                "instructions":instructions,"sensitive":sensitive,"mask":v["mask"]}),
+                "instructions":instructions,"sensitive":sensitive,"mask":v["mask"],
+                "threadSamples":thread_samples,"globalSamples":global_samples,"toneNotes":v["toneNotes"]}),
         )?;
         Ok(json!([route, prompt["prompt"]]))
     }

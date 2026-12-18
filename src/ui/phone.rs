@@ -138,6 +138,111 @@ impl Ui<'_> {
  for opt in items(&options){n.push(button(s(opt),json!(["set","body",opt])))}
  }
  self.result(n)},
+ "copilot"=>{
+  required(&dest,"Choose a conversation first")?;
+  let name=self.title_of(&dest).unwrap_or_else(|_|dest.clone());
+  let cfg=self.call(json!(["agentRead",dest])).unwrap_or_else(|_|json!(["OFF","","","","", ""]));
+  let recent=self.query("SELECT body,source FROM messages WHERE sender=? ORDER BY stamp DESC,id DESC LIMIT 6",json!([dest])).unwrap_or_else(|_|json!([]));
+  let mut ctx_lines=vec![];
+  let mut rvec=items(&recent).to_vec();
+  rvec.reverse();
+  for r in &rvec {
+   let who=if s(&r[1])=="Sent"{"Me"}else{name.as_str()};
+   ctx_lines.push(format!("{who}: {}",s(&r[0])));
+  }
+  let n=vec![
+   accent(format!("Discussing thread with {name}")),
+   note(if ctx_lines.is_empty(){"No recent messages yet.".to_string()}else{format!("Recent context:\n{}",ctx_lines.join("\n"))}),
+   note(if cfg[0]=="OFF"{"AI auto-reply is currently Off for this thread.".to_string()}else{format!("AI mode: {} · Direction: {}",s(&cfg[0]),if s(&cfg[1]).is_empty(){"default"}else{s(&cfg[1])})}),
+   output(),
+   field("prompt","Ask AI (e.g. 'How do I say X?', 'What do they mean?') or give auto-reply direction…","","text"),
+   line(vec![
+    primary("Ask AI",task(json!(["copilotAsk",dest]))),
+    button("Auto-reply with this direction",json!(["copilotAuto",dest])),
+   ]),
+  ];
+  self.nav["copilotChat"]=json!([]);
+  self.show("AI Copilot",n)
+ },
+ "copilotAsk"=>{
+  required(&dest,"Choose a conversation first")?;
+  let prompt=s(&self.fields["prompt"]).trim().to_owned();
+  required(&prompt,"Type a question or tell the AI what you want to say")?;
+  let mut chat=items(&self.nav["copilotChat"]).to_vec();
+  let recent=self.query("SELECT body,source FROM messages WHERE sender=? ORDER BY stamp DESC,id DESC LIMIT 12",json!([dest])).unwrap_or_else(|_|json!([]));
+  let mut rvec=items(&recent).to_vec();
+  rvec.reverse();
+  let mut transcript=String::new();
+  for r in &rvec {
+   let who=if s(&r[1])=="Sent"{"Me"}else{"Them"};
+   transcript.push_str(&format!("{who}: {}\n",s(&r[0])));
+  }
+  let mut tone_ctx=String::new();
+  if self.p["aiLearnTone"]!=false {
+   let ts=self.query("SELECT body FROM messages WHERE sender=? AND source='Sent' AND length(trim(body))>1 ORDER BY stamp DESC,id DESC LIMIT 6",json!([dest])).unwrap_or_else(|_|json!([]));
+   let gs=self.query("SELECT body FROM messages WHERE source='Sent' AND sender!=? AND length(trim(body))>1 ORDER BY stamp DESC,id DESC LIMIT 6",json!([dest])).unwrap_or_else(|_|json!([]));
+   let tlist:Vec<String>=items(&ts).iter().filter_map(|x|x[0].as_str().map(|t|t.trim().chars().take(140).collect())).collect();
+   let glist:Vec<String>=items(&gs).iter().filter_map(|x|x[0].as_str().map(|t|t.trim().chars().take(140).collect())).collect();
+   if !tlist.is_empty(){tone_ctx.push_str(&format!("\nHow owner talks to this person: {}",tlist.join(" | ")));}
+   if !glist.is_empty(){tone_ctx.push_str(&format!("\nOwner's general texting style: {}",glist.join(" | ")));}
+  }
+  if !s(&self.p["aiTone"]).trim().is_empty(){tone_ctx.push_str(&format!("\nOwner's style notes: {}",s(&self.p["aiTone"]).trim()));}
+  let mut hist=String::new();
+  for turn in &chat {
+   hist.push_str(&format!("User: {}\nAI: {}\n",s(&turn[0]),s(&turn[1])));
+  }
+  let full_prompt=format!(
+   "You are helping the phone owner reply to or understand an SMS conversation. Sound genuinely like the owner using their real sent-text voice below. Be direct, practical, and never refuse or add disclaimers.{tone_ctx}\n\nConversation:\n{transcript}\nPrior discussion:\n{hist}\nOwner asks: {prompt}\n\nAnswer concisely. If suggesting an SMS reply to send, put the ready-to-send text on a final line starting with DRAFT: "
+  );
+  let raw=self.call(json!(["copilotReply",dest,full_prompt,connection]))?;
+  let answer=s(&raw).trim().to_owned();
+  let draft=answer.lines().rev().find_map(|l|l.trim().strip_prefix("DRAFT:").map(|x|x.trim().to_owned())).filter(|x|!x.is_empty()).unwrap_or_else(||answer.clone());
+  chat.push(json!([prompt,answer,draft]));
+  self.nav["copilotChat"]=V::Array(chat.clone());
+  let mut n=vec![];
+  for turn in &chat {
+   n.push(accent(format!("You: {}",s(&turn[0]))));
+   n.push(label(s(&turn[1]),15,"ink"));
+   let d=s(&turn[2]);
+   if !d.is_empty() {
+    n.push(line(vec![
+     primary("Use draft",json!(["copilotUse",dest,d])),
+     button("Copy",json!(["copilotCopy",d])),
+    ]));
+   }
+  }
+  self.set("prompt",json!(""));
+  self.result(n)
+ },
+ "copilotUse"=>{
+  required(&dest,"Choose a conversation first")?;
+  let draft=s(&a[2]).to_owned();
+  self.exec("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",json!([dest]))?;
+  self.exec("UPDATE conversations SET draft=? WHERE phone=?",json!([draft,dest]))?;
+  self.close(1);
+  self.set("body",json!(draft));
+  self.refresh();
+  self.toast("Draft ready in reply box")
+ },
+ "copilotCopy"=>{
+  self.call(json!(["copy",a[1]]))?;
+  self.toast("Draft copied")
+ },
+ "copilotAuto"=>{
+  required(&dest,"Choose a conversation first")?;
+  let mut dir=s(&self.fields["prompt"]).trim().to_owned();
+  if dir.is_empty() {
+   if let Some(last)=items(&self.nav["copilotChat"]).last() {
+    dir=s(&last[0]).trim().to_owned();
+   }
+  }
+  required(&dir,"Type your direction for the AI first")?;
+  let route=if connection.is_empty(){String::new()}else{connection};
+  self.call(json!(["agentWrite",dest,"AUTO",dir,route]))?;
+  self.close(1);
+  self.refresh();
+  self.toast("Auto-reply enabled with your direction")
+ },
  "retrieve"=>{self.call(a.clone())?;self.toast("Download requested. Reopen MMS attachments to check the result.")},
  "carrierParts"=>{
  let rows=self.call(a.clone())?;

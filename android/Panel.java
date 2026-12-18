@@ -18,12 +18,143 @@ import java.util.*;
 import org.json.*;
 
 public class Panel extends Activity {
-  static final int BG = 0xff061321,
+  int BG = 0xff061321,
+      BG2 = 0xff0b1e2d,
+      BG3 = 0xff050f1b,
       CARD = 0xff14263b,
       EDGE = 0xff284159,
       INK = 0xffeef5fc,
       SOFT = 0xffaec2d8,
-      AQUA = 0xff6ddbf0;
+      AQUA = 0xff6ddbf0,
+      BUBBLE_OUT = 0xff7c4dff,
+      BUBBLE_IN = 0xff2b2d31;
+  static final android.util.LruCache<String,Bitmap> avatarCache=new android.util.LruCache<>(120);
+  String avatarTarget="";
+
+  static int blend(int c1,int c2,float t){
+    t=Math.max(0f,Math.min(1f,t));
+    int r=(int)(Color.red(c1)+(Color.red(c2)-Color.red(c1))*t);
+    int g=(int)(Color.green(c1)+(Color.green(c2)-Color.green(c1))*t);
+    int b=(int)(Color.blue(c1)+(Color.blue(c2)-Color.blue(c1))*t);
+    return Color.rgb(r,g,b);
+  }
+  static int contrastInk(int bg){
+    double lum=(0.299*Color.red(bg)+0.587*Color.green(bg)+0.114*Color.blue(bg))/255.0;
+    return lum>0.55?0xff101824:0xffeef5fc;
+  }
+  void computePalette(int bright,int customBg,int outC,int inC,int accC){
+    float t=Math.max(0,Math.min(100,bright))/100f;
+    if(customBg!=0){
+      float[] hsv=new float[3];Color.colorToHSV(customBg,hsv);
+      hsv[2]=0.06f+0.88f*t;
+      BG=Color.HSVToColor(hsv);
+    }else{
+      BG=t<=0.5f?blend(0xff061321,0xff334155,t*2f):blend(0xff334155,0xfff1f5f9,(t-0.5f)*2f);
+    }
+    boolean light=contrastInk(BG)==0xff101824;
+    BG2=light?blend(BG,0xffe2e8f0,0.35f):blend(BG,0xff1e293b,0.28f);
+    BG3=light?blend(BG,0xffcbd5e1,0.45f):blend(BG,0xff020617,0.35f);
+    CARD=light?blend(BG,0xffffffff,0.72f):blend(BG,0xffffffff,0.10f);
+    EDGE=light?blend(BG,0xff64748b,0.30f):blend(BG,0xffffffff,0.20f);
+    INK=light?0xff0f172a:0xffeef5fc;
+    SOFT=light?0xff475569:0xffaec2d8;
+    AQUA=accC!=0?accC:0xff6ddbf0;
+    BUBBLE_OUT=outC!=0?outC:0xff7c4dff;
+    BUBBLE_IN=inC!=0?inC:(light?0xffe2e8f0:0xff2b2d31);
+  }
+  void applyTheme(){
+    computePalette(p.getInt("themeBrightness",8),p.getInt("themeBg",0),p.getInt("themeOut",0xff7c4dff),p.getInt("themeIn",0xff2b2d31),p.getInt("themeAccent",0xff6ddbf0));
+    getWindow().setStatusBarColor(BG);
+    getWindow().setNavigationBarColor(BG);
+    if(root!=null)root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,BG2,BG3}));
+  }
+  static String avatarFileName(String key){
+    return "avatar_"+Math.abs(key.hashCode())+".jpg";
+  }
+  void pickAvatar(String key){
+    avatarTarget=key;
+    startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),56);
+  }
+  void clearAvatar(String key){
+    try{MediaFiles.file(this,avatarFileName(key)).delete();}catch(Exception ignored){}
+    avatarCache.remove(key);
+  }
+  static Bitmap circleCrop(Bitmap src,int px){
+    Bitmap out=Bitmap.createBitmap(px,px,Bitmap.Config.ARGB_8888);
+    Canvas cv=new Canvas(out);
+    Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG);
+    float r=px/2f;
+    cv.drawCircle(r,r,r,pt);
+    pt.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.SRC_IN));
+    int s=Math.min(src.getWidth(),src.getHeight());
+    Rect sr=new Rect((src.getWidth()-s)/2,(src.getHeight()-s)/2,(src.getWidth()+s)/2,(src.getHeight()+s)/2);
+    cv.drawBitmap(src,sr,new Rect(0,0,px,px),pt);
+    return out;
+  }
+  static Bitmap initialsAvatar(String labelText,int px){
+    String clean=labelText.replaceAll("[^A-Za-z0-9 ]","").trim();
+    String[] parts=clean.split("\\s+");
+    String init="";
+    if(parts.length>=2&&!parts[0].isEmpty()&&!parts[1].isEmpty())init=(""+parts[0].charAt(0)+parts[1].charAt(0)).toUpperCase(Locale.US);
+    else if(!clean.isEmpty())init=clean.substring(0,Math.min(2,clean.length())).toUpperCase(Locale.US);
+    else init="#";
+    int[] pal={0xff0284c7,0xff7c3aed,0xff059669,0xffd97706,0xffdb2777,0xff4f46e5,0xff0d9488};
+    int bg=pal[Math.abs(labelText.hashCode())%pal.length];
+    Bitmap out=Bitmap.createBitmap(px,px,Bitmap.Config.ARGB_8888);
+    Canvas cv=new Canvas(out);
+    Paint pt=new Paint(Paint.ANTI_ALIAS_FLAG);
+    pt.setColor(bg);cv.drawCircle(px/2f,px/2f,px/2f,pt);
+    pt.setColor(Color.WHITE);pt.setTextAlign(Paint.Align.CENTER);pt.setTypeface(Typeface.DEFAULT_BOLD);
+    pt.setTextSize(px*0.40f);
+    Paint.FontMetrics fm=pt.getFontMetrics();
+    cv.drawText(init,px/2f,px/2f-(fm.ascent+fm.descent)/2f,pt);
+    return out;
+  }
+  ImageView avatarView(String key,String displayName,int dpSize){
+    int px=dp(dpSize);
+    ImageView iv=new ImageView(this);
+    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(px,px);
+    lp.setMargins(dp(2),dp(2),dp(8),dp(2));
+    iv.setLayoutParams(lp);
+    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+    iv.setTag(key);
+    Bitmap cached=key.isEmpty()?null:avatarCache.get(key);
+    if(cached!=null){iv.setImageBitmap(cached);return iv;}
+    iv.setImageBitmap(initialsAvatar(displayName,px));
+    if(key.isEmpty())return iv;
+    final Context app=getApplicationContext();
+    io.execute(()->{
+      Bitmap loaded=null;
+      try{
+        java.io.File cf=MediaFiles.file(app,avatarFileName(key));
+        if(cf.exists()&&cf.length()>0){
+          Bitmap raw=BitmapFactory.decodeFile(cf.getAbsolutePath());
+          if(raw!=null)loaded=circleCrop(raw,px);
+        }
+        if(loaded==null&&app.checkSelfPermission("android.permission.READ_CONTACTS")==0&&!key.startsWith("group:")){
+          try(android.database.Cursor cur=app.getContentResolver().query(
+              Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,Uri.encode(key)),
+              new String[]{ContactsContract.PhoneLookup.PHOTO_THUMBNAIL_URI,ContactsContract.PhoneLookup.PHOTO_URI},null,null,null)){
+            if(cur!=null&&cur.moveToFirst()){
+              String pu=cur.getString(0);if(pu==null||pu.isEmpty())pu=cur.getString(1);
+              if(pu!=null&&!pu.isEmpty()){
+                try(java.io.InputStream is=app.getContentResolver().openInputStream(Uri.parse(pu))){
+                  if(is!=null){
+                    Bitmap raw=BitmapFactory.decodeStream(is);
+                    if(raw!=null)loaded=circleCrop(raw,px);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }catch(Exception ignored){}
+      Bitmap finalBm=loaded!=null?loaded:initialsAvatar(displayName,px);
+      avatarCache.put(key,finalBm);
+      if(loaded!=null)iv.post(()->{if(key.equals(iv.getTag()))iv.setImageBitmap(finalBm);});
+    });
+    return iv;
+  }
   static final int[] tint = {0xff97ccff, 0xffedc487, 0xffb9afff, 0xff83e4c1, 0xffffa6a5};
   LinearLayout root;
   String pw="",textAction="",textOut="";
@@ -370,7 +501,7 @@ public class Panel extends Activity {
   FrameLayout screen;
   View page(Frame f,String name,LinearLayout content){
     LinearLayout pg=box(false);
-    pg.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,0xff0b1e2d,0xff050f1b}));
+    pg.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{BG,BG2,BG3}));
     insets(pg);
     LinearLayout top=box(true);
     top.addView(iconButton("back","Back",()->dismiss(f)));
@@ -585,8 +716,16 @@ public class Panel extends Activity {
     Frame next=new Frame();
     LinearLayout header=box(true),contents=box(false);
     JSONArray h=e.getJSONArray(1),icons=h.getJSONArray(2);
+    String hdrThread=h.optString(3,"");
     for(int i=0;i<icons.length();i++){
-      if(i==1)weight(header,single(h.getString(1),21,INK,true));
+      if(i==1){
+        if(!hdrThread.isEmpty()){
+          ImageView av=avatarView(hdrThread,h.getString(1),36);
+          av.setOnClickListener(vw->safe(()->pickAvatar(hdrThread)));
+          header.addView(av);
+        }
+        weight(header,single(h.getString(1),21,INK,true));
+      }
       JSONArray icon=icons.getJSONArray(i);
       header.addView(iconButton(icon.getString(0),icon.getString(1),()->event(next,icon.getJSONArray(2))));
     }
@@ -700,6 +839,46 @@ public class Panel extends Activity {
           public void afterTextChanged(Editable s){f.changed();}
         });
         return t;}
+      case "chipbar":{
+        HorizontalScrollView hsv=new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout l=box(true);
+        l.setPadding(dp(2),dp(2),dp(2),dp(4));
+        JSONArray kids=n.getJSONArray(1);
+        for(int i=0;i<kids.length();i++){
+          View v=node(f,kids.getJSONArray(i));
+          v.setPadding(dp(12),dp(6),dp(12),dp(6));
+          v.setMinimumHeight(dp(36));
+          LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-2,-2);
+          clp.setMargins(dp(3),dp(2),dp(3),dp(2));
+          l.addView(v,clp);
+        }
+        hsv.addView(l);
+        return hsv;}
+      case "searchbar":{
+        LinearLayout bar=box(true);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(surface(CARD,18));
+        bar.setPadding(dp(10),dp(2),dp(4),dp(2));
+        EditText t=field(n.getString(2),n.optString(3,""));
+        t.setBackground(null);
+        t.setSingleLine(true);
+        t.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        JSONArray submit=n.getJSONArray(4);
+        t.setOnEditorActionListener((vw,actionId,ev)->{
+          if(actionId==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+              ||(ev!=null&&ev.getKeyCode()==android.view.KeyEvent.KEYCODE_ENTER&&ev.getAction()==android.view.KeyEvent.ACTION_DOWN)){
+            safe(()->event(f,submit));
+            return true;
+          }
+          return false;
+        });
+        f.widgets.put(name,t);
+        weight(bar,t);
+        ImageButton go=iconButton("search","Search",()->event(f,submit));
+        go.setColorFilter(AQUA);
+        bar.addView(go);
+        return bar;}
       // A native slider with a live value badge: ["slider", id, title, min, max, value, unit].
       case "slider":{
         LinearLayout l=box(false);
@@ -774,14 +953,91 @@ public class Panel extends Activity {
         return t;}
       case "date":return label(new Date(n.getLong(1))+"   ·   "+n.getString(2),12,SOFT);
       case "category":return label(name,14,tint[n.getInt(2)]);
+      case "colorwheel":{
+        int initBright=n.optInt(2,8),initBg=n.optInt(3,0),initOut=n.optInt(4,0xff7c4dff),initIn=n.optInt(5,0xff2b2d31),initAcc=n.optInt(6,0xff6ddbf0);
+        final int[] vals={initBright,initBg,initOut,initIn,initAcc};
+        final int[] target={0}; // 0=out, 1=in, 2=bg, 3=accent
+        LinearLayout wrap=box(false);
+        // Live preview box
+        LinearLayout prev=box(false);prev.setPadding(dp(12),dp(12),dp(12),dp(12));
+        TextView pin=label("Hey! Are we still on for 7?",15,Color.WHITE);pin.setPadding(dp(12),dp(8),dp(12),dp(8));
+        TextView pout=label("Yep, see you there!",15,Color.WHITE);pout.setPadding(dp(12),dp(8),dp(12),dp(8));
+        LinearLayout.LayoutParams lpin=new LinearLayout.LayoutParams(-2,-2);lpin.gravity=Gravity.START;lpin.setMargins(0,0,0,dp(6));
+        LinearLayout.LayoutParams lpout=new LinearLayout.LayoutParams(-2,-2);lpout.gravity=Gravity.END;
+        prev.addView(pin,lpin);prev.addView(pout,lpout);
+        wrap.addView(prev);
+        // Brightness slider
+        TextView bLbl=label("Background brightness: "+vals[0]+"%",15,INK);
+        wrap.addView(bLbl);
+        SeekBar bBar=new SeekBar(this);bBar.setMin(0);bBar.setMax(100);bBar.setProgress(vals[0]);bBar.setMinimumHeight(dp(44));
+        wrap.addView(bBar);
+        // Target picker
+        LinearLayout tabs=box(true);
+        String[] tNames={"Outgoing","Incoming","Background","Accent"};
+        TextView[] tBtns=new TextView[4];
+        ColorWheelView wheel=new ColorWheelView(this);
+        SeekBar vBar=new SeekBar(this);vBar.setMin(10);vBar.setMax(100);vBar.setProgress(85);vBar.setMinimumHeight(dp(44));
+        Runnable syncForm=()->{
+          try{
+            f.form.put(name,j("brightness",vals[0],"bg",vals[1],"out",vals[2],"in",vals[3],"accent",vals[4]));
+            float t=vals[0]/100f;
+            int pbg;
+            if(vals[1]!=0){float[] h=new float[3];Color.colorToHSV(vals[1],h);h[2]=0.06f+0.88f*t;pbg=Color.HSVToColor(h);}
+            else pbg=t<=0.5f?blend(0xff061321,0xff334155,t*2f):blend(0xff334155,0xfff1f5f9,(t-0.5f)*2f);
+            prev.setBackground(surface(pbg,16));
+            pin.setBackground(surface(vals[3],18));pin.setTextColor(contrastInk(vals[3]));
+            pout.setBackground(surface(vals[2],18));pout.setTextColor(contrastInk(vals[2]));
+          }catch(Exception ignored){}
+        };
+        for(int ti=0;ti<4;ti++){
+          final int idx=ti;
+          tBtns[ti]=button(tNames[ti],ti==0,()->{
+            target[0]=idx;
+            for(int k=0;k<4;k++)style(tBtns[k],k==idx);
+            int cur=idx==0?vals[2]:idx==1?vals[3]:idx==2?(vals[1]!=0?vals[1]:BG):vals[4];
+            wheel.setColor(cur);
+            float[] hsv=new float[3];Color.colorToHSV(cur,hsv);
+            vBar.setProgress(Math.max(10,(int)(hsv[2]*100)));
+          });
+          weight(tabs,tBtns[ti]);
+        }
+        wrap.addView(tabs);
+        wheel.setColor(vals[2]);
+        LinearLayout.LayoutParams wlp=new LinearLayout.LayoutParams(dp(230),dp(230));
+        wlp.gravity=Gravity.CENTER_HORIZONTAL;wlp.setMargins(0,dp(8),0,dp(8));
+        wrap.addView(wheel,wlp);
+        wrap.addView(label("Color shade / vibrancy",14,SOFT));
+        wrap.addView(vBar);
+        wheel.setListener((argb,h,s)->{
+          if(target[0]==0)vals[2]=argb;
+          else if(target[0]==1)vals[3]=argb;
+          else if(target[0]==2)vals[1]=argb;
+          else vals[4]=argb;
+          syncForm.run();
+        });
+        bBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+          public void onProgressChanged(SeekBar s,int v,boolean u){vals[0]=v;bLbl.setText("Background brightness: "+v+"%");syncForm.run();}
+          public void onStartTrackingTouch(SeekBar s){}
+          public void onStopTrackingTouch(SeekBar s){}
+        });
+        vBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+          public void onProgressChanged(SeekBar s,int v,boolean u){if(u)wheel.setValue(v/100f);}
+          public void onStartTrackingTouch(SeekBar s){}
+          public void onStopTrackingTouch(SeekBar s){}
+        });
+        syncForm.run();
+        return wrap;}
       case "card":{
-        LinearLayout card=box(false),line=box(true);
-        card.setPadding(dp(5),dp(3),dp(5),dp(3));card.setBackground(surface(CARD,16));
-        weight(line,single(name,16,INK,true));line.addView(label(n.getString(2),13,tint[n.getInt(3)]));
-        card.addView(line);card.addView(single(n.getString(4),14,SOFT,false));
-        TextView time=single(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(5)))+"   ·   "+n.getString(6),11,SOFT,false);
-        time.setPadding(dp(8),0,dp(8),dp(3));card.addView(time);
         String swipeKey=n.optString(8,"");
+        LinearLayout card=box(true),metaCol=box(false),line=box(true);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(8),dp(5),dp(8),dp(5));card.setBackground(surface(CARD,16));
+        card.addView(avatarView(swipeKey,name,44));
+        weight(line,single(name,16,INK,true));line.addView(label(n.getString(2),13,tint[n.getInt(3)]));
+        metaCol.addView(line);metaCol.addView(single(n.getString(4),14,SOFT,false));
+        TextView time=single(DateFormat.getDateTimeInstance(3,3).format(new Date(n.getLong(5)))+"   ·   "+n.getString(6),11,SOFT,false);
+        time.setPadding(dp(8),0,dp(8),dp(3));metaCol.addView(time);
+        weight(card,metaCol);
         if(!swipeKey.isEmpty()){
           final float[] down=new float[2];
           card.setOnTouchListener((v,ev)->{
@@ -806,12 +1062,13 @@ public class Panel extends Activity {
         boolean out=n.getBoolean(3);
         LinearLayout wrap=box(false);wrap.setGravity(out?Gravity.END:Gravity.START);
         LinearLayout b=box(false);b.setPadding(dp(12),dp(8),dp(12),dp(8));
-        GradientDrawable bg=surface(out?0xff7c4dff:0xff2b2d31,22);
+        int bColor=out?BUBBLE_OUT:BUBBLE_IN;
+        GradientDrawable bg=surface(bColor,22);
         if(n.optBoolean(7)){bg.setStroke(dp(3),AQUA);b.setAlpha(.85f);}
         b.setBackground(bg);
         int max=(int)(getResources().getDisplayMetrics().widthPixels*0.78);
         JSONArray ents=n.optJSONArray(8);
-        TextView body=label(name,16,Color.WHITE);body.setMaxWidth(max);
+        TextView body=label(name,16,contrastInk(bColor));body.setMaxWidth(max);
         if(ents!=null&&ents.length()>0){
           android.text.SpannableStringBuilder sb=new android.text.SpannableStringBuilder(name);
           for(int ei=0;ei<ents.length();ei++){
@@ -821,7 +1078,34 @@ public class Panel extends Activity {
             final String ek=en.optString("kind"),ev=en.optString("value");
             final long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
             sb.setSpan(new android.text.style.ClickableSpan(){
-              public void onClick(View vw){safe(()->event(f,a("entityTap",ek,ev,es,ee,name)));}
+              public void onClick(View vw){
+                if("address".equals(ek)){
+                  new AlertDialog.Builder(Panel.this)
+                    .setTitle(ev)
+                    .setItems(new String[]{"Open in Maps","Add to Calendar","Copy address"},(dlg,which)->{
+                      if(which==0)safe(()->event(f,a("entityTap","address",ev,es,ee,name)));
+                      else if(which==1){
+                        long nowMs=System.currentTimeMillis();
+                        safe(()->event(f,a("entityTap","date",ev,nowMs,nowMs+3600000L,name)));
+                      }else{
+                        ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Address",ev));
+                        toast("Address copied");
+                      }
+                    }).show();
+                }else if("date".equals(ek)){
+                  new AlertDialog.Builder(Panel.this)
+                    .setTitle(ev)
+                    .setItems(new String[]{"Add to Calendar","Copy"},(dlg,which)->{
+                      if(which==0)safe(()->event(f,a("entityTap","date",ev,es,ee,name)));
+                      else{
+                        ((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("Date",ev));
+                        toast("Copied");
+                      }
+                    }).show();
+                }else{
+                  safe(()->event(f,a("entityTap",ek,ev,es,ee,name)));
+                }
+              }
               public void updateDrawState(android.text.TextPaint ds){super.updateDrawState(ds);ds.setColor(AQUA);ds.setUnderlineText(true);}
             },st,ed,Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
           }
@@ -829,33 +1113,6 @@ public class Panel extends Activity {
           body.setMovementMethod(android.text.method.LinkMovementMethod.getInstance());
         }
         b.addView(body);
-        if(ents!=null&&ents.length()>0){
-          LinearLayout chips=box(true);
-          for(int ei=0;ei<ents.length();ei++){
-            JSONObject en=ents.optJSONObject(ei);if(en==null)continue;
-            String ek=en.optString("kind"),ev=en.optString("value");
-            long es=en.optLong("startMs",0),ee=en.optLong("endMs",0);
-            if("address".equals(ek)||"date".equals(ek)||"otp".equals(ek)){
-              String lbl="address".equals(ek)?"Open in Maps":"date".equals(ek)?"Add to Calendar":"Copy code "+ev;
-              TextView chip=label(lbl,12,BG);
-              chip.setBackground(surface(AQUA,12));chip.setPadding(dp(10),dp(4),dp(10),dp(4));
-              chip.setOnClickListener(vw->safe(()->event(f,a("entityTap",ek,ev,es,ee,name))));
-              LinearLayout.LayoutParams clp=new LinearLayout.LayoutParams(-2,-2);clp.setMargins(0,dp(4),dp(6),0);
-              chips.addView(chip,clp);
-            }else if("url".equals(ek)){
-              LinearLayout card=box(false);
-              card.setBackground(surface(0x28ffffff,10));card.setPadding(dp(8),dp(5),dp(8),dp(5));
-              String host=ev;
-              try{String h=Uri.parse(ev).getHost();if(h!=null&&!h.isEmpty())host=h;}catch(Exception ignored){}
-              card.addView(label("🔗 "+host,12,AQUA));
-              TextView uvw=label(ev.length()>64?ev.substring(0,64)+"…":ev,11,0xddeef5fc);uvw.setMaxWidth(max-dp(16));card.addView(uvw);
-              card.setOnClickListener(vw->safe(()->event(f,a("openUrl",ev))));
-              LinearLayout.LayoutParams ulp=new LinearLayout.LayoutParams(-2,-2);ulp.setMargins(0,dp(4),0,dp(2));
-              b.addView(card,ulp);
-            }
-          }
-          if(chips.getChildCount()>0)b.addView(chips);
-        }
         JSONArray atts=n.optJSONArray(9);
         if(atts!=null&&atts.length()>0){
           for(int ai=0;ai<atts.length();ai++){
@@ -938,15 +1195,20 @@ public class Panel extends Activity {
           composerField=field(n.getString(2),initDraft);composerField.setMaxLines(5);
           composerField.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_MULTI_LINE|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
           if(!draftThread.isEmpty()){
+            final Runnable[] pendingDraft=new Runnable[1];
             composerField.addTextChangedListener(new TextWatcher(){
               public void beforeTextChanged(CharSequence s,int st,int c,int a){}
               public void onTextChanged(CharSequence s,int st,int b,int c){}
               public void afterTextChanged(Editable s){
-                String txt=s.toString();
-                try{
-                  db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{draftThread});
-                  db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,draftThread});
-                }catch(Exception ignored){}
+                final String txt=s.toString();
+                if(pendingDraft[0]!=null)uiHandler.removeCallbacks(pendingDraft[0]);
+                pendingDraft[0]=()->io.execute(()->{
+                  try{
+                    db.execSQL("INSERT OR IGNORE INTO conversations(phone) VALUES(?)",new Object[]{draftThread});
+                    db.execSQL("UPDATE conversations SET draft=? WHERE phone=?",new Object[]{txt,draftThread});
+                  }catch(Exception ignored){}
+                });
+                uiHandler.postDelayed(pendingDraft[0],500);
               }
             });
           }
@@ -998,12 +1260,9 @@ public class Panel extends Activity {
   public void onCreate(Bundle state) {
     super.onCreate(state);
     init(this);
-    getWindow().setStatusBarColor(BG);
-    getWindow().setNavigationBarColor(BG);
-    privacy(getWindow());
     root = box(false);
-    root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-        new int[] {BG, 0xff0b1e2d, 0xff050f1b}));
+    applyTheme();
+    privacy(getWindow());
     insets(root);
     screen=new FrameLayout(this);
     screen.addView(root,new FrameLayout.LayoutParams(-1,-1));
@@ -1122,6 +1381,26 @@ public class Panel extends Activity {
           if(contact!=null&&contact.moveToFirst())top().patch("to",contact.getString(0));
         }
       });return;
+    }
+    if(k==56){
+      if(result==RESULT_OK&&data!=null&&data.getData()!=null&&!avatarTarget.isEmpty()){
+        final Uri picked=data.getData();
+        final String key=avatarTarget;
+        io.execute(()->{
+          try(java.io.InputStream in=getContentResolver().openInputStream(picked)){
+            if(in==null)return;
+            Bitmap bm=BitmapFactory.decodeStream(in);
+            if(bm==null)return;
+            Bitmap scaled=Bitmap.createScaledBitmap(bm,192,192,true);
+            try(java.io.FileOutputStream fos=new java.io.FileOutputStream(MediaFiles.file(this,avatarFileName(key)))){
+              scaled.compress(Bitmap.CompressFormat.JPEG,85,fos);
+            }
+            avatarCache.remove(key);
+            runOnUiThread(()->{toast("Contact photo updated");show();});
+          }catch(Exception e){runOnUiThread(()->toast("Could not save photo: "+e.getMessage()));}
+        });
+      }
+      return;
     }
     if(k==44){show();return;}
     if(k==52){

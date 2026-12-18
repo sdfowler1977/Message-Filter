@@ -57,6 +57,12 @@ fn link(title: &str, action: &str) -> V {
 fn line(children: Nodes) -> V {
     json!(["row", children])
 }
+fn chipbar(children: Nodes) -> V {
+    json!(["chipbar", children])
+}
+fn searchbar(id: &str, hint: &str, value: &str, act: V) -> V {
+    json!(["searchbar", id, hint, value, act])
+}
 fn field(id: &str, hint: &str, value: &str, kind: &str) -> V {
     json!(["edit", id, hint, value, kind])
 }
@@ -178,7 +184,7 @@ impl Ui<'_> {
             "set" => self.set(s(&a[1]), a[2].clone()),
             "assistantSetup" | "assistantPlan" | "assistantRun" | "assistantApply" | "assistantUndo" => self.setup_assistant(a)?,
             "main" | "back" | "nav" | "page" | "search" | "searchSubmit" | "thread" | "group"
-            | "filter" | "filters" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "reportSpam" | "blockSync" | "sendMms" | "attach" | "dropAttachment" | "replyNow"
+            | "filter" | "filters" | "toggleCat" | "source" | "threadSearch" | "select" | "copyMessage" | "speak" | "listen" | "view" | "correct" | "learn" | "more" | "quickSend" | "reportSpam" | "blockSync" | "sendMms" | "attach" | "dropAttachment" | "replyNow"
             | "archive" | "mark" | "release" | "open" | "compose" | "findContact" | "openTo" | "reviewSms" | "send"
             | "suggest" => self.inbox(a)?,
             "areas" | "area" | "historyAreas" | "areaSave" | "areaPreview" | "enable" | "edit"
@@ -191,7 +197,7 @@ impl Ui<'_> {
             "welcome" | "check50" | "wizardReport" | "presets" | "finishSetup" | "queue"
             | "resolve" | "calls" | "prefixes" | "prefixSave" | "prefixDelete" | "feeds"
             | "feedLoad" | "feedRemove" | "lookup" | "lookupRun" | "agent" | "agentSave"
-            | "suggest_replies" | "replyRemote" | "media" | "transcribe" | "screenRole" | "contacts"
+            | "suggest_replies" | "replyRemote" | "copilot" | "copilotAsk" | "copilotUse" | "copilotCopy" | "copilotAuto" | "media" | "transcribe" | "screenRole" | "contacts"
             | "showPart" | "carrierView" | "retrieve" | "carrierParts" => self.phone(a)?,
             x if x.starts_with("auto") && x != "autoReply" => self.automations(a)?,
             "automations" => self.automations(a)?,
@@ -206,7 +212,8 @@ impl Ui<'_> {
             | "permissionCalendar" | "retryMessage" | "batchStar" | "batchArchive" | "batchDelete" | "batchDeleteConfirmed"
             | "threadMedia" | "openAttachment" | "openUrl" | "takePhoto" | "shareGpsLocation" | "selectSim" => self.parity(a)?,
             "settings" | "settingsSearch" | "settingsGroup" | "junkHandling" | "threadGroup" | "threadSet"
-            | "threadRule" | "aiInstructionsSave" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
+            | "threadRule" | "aiInstructionsSave" | "aiToneSave" | "appearance" | "appearanceSave" | "appearanceReset"
+            | "pickAvatar" | "clearAvatar" | "threadInstructionsSave" | "threadAiOff" | "threadReset" | "threadResetConfirmed" | "capabilities" => self.menu(a)?,
             _ => self.settings(a)?,
         }
         Ok(())

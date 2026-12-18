@@ -1250,3 +1250,75 @@ fn configurable_ai_max_replies_and_cooldown_instant_and_custom() {
     let ai_resp = phone.screen(json!(["settingsGroup", "AI responses"]), json!({}), json!({"aiMaxReplies":15,"aiCooldownSec":5}), json!({})).unwrap().to_string();
     assert!(ai_resp.contains("AI replies in a row: 15") && ai_resp.contains("AI reply pace / cooldown: 5s"), "{ai_resp}");
 }
+
+#[test]
+fn v008_multi_select_category_chips_searchbar_appearance_copilot_and_tone_learning() {
+    let phone = Phone::new();
+    phone.text(ALICE, "Hey want dinner tonight?", 1000, "SMS", 0); // General
+    phone.text("+18005550001", "Your package shipped today", 2000, "SMS", 2); // Notification
+    phone.text("+18005550002", "50% off sale today only", 3000, "SMS", 1); // Promotion
+    phone.text(ALICE, "Yeah sounds great, 7pm?", 4000, "Sent", 0);
+    phone.text(BOB, "On my way in 10", 5000, "Sent", 0);
+
+    // 1. Multi-select category chips on Inbox: General only -> General + Notification -> All
+    let inbox = phone.main(json!({}), json!({"receive": true}));
+    let chipbars = all(&inbox, "chipbar");
+    assert_eq!(chipbars.len(), 1, "Inbox shows horizontal category chipbar");
+    let mut nav = json!({});
+    nav = phone.screen(json!(["toggleCat", "General"]), nav, json!({}), json!({})).unwrap()["state"].clone();
+    let gen_only = phone.main(nav.clone(), json!({"receive": true}));
+    assert_eq!(all(&gen_only, "card").len(), 2, "General filter shows ALICE and BOB only");
+    nav = phone.screen(json!(["toggleCat", "Notification"]), nav, json!({}), json!({})).unwrap()["state"].clone();
+    let gen_and_notif = phone.main(nav.clone(), json!({"receive": true}));
+    assert_eq!(all(&gen_and_notif, "card").len(), 3, "General + Notification shows 3 threads, hiding Promotion");
+    nav = phone.screen(json!(["toggleCat", "All"]), nav, json!({}), json!({})).unwrap()["state"].clone();
+    let all_non_spam = phone.main(nav.clone(), json!({"receive": true}));
+    assert_eq!(all(&all_non_spam, "card").len(), 4, "All shows all 4 non-spam threads");
+
+    // 2. Full-width searchbar node in Settings and Inbox Search
+    let settings = phone.screen(json!(["settings"]), json!({}), json!({}), json!({})).unwrap();
+    assert!(settings.to_string().contains("\"searchbar\""), "Settings uses full-width searchbar");
+    let search = phone.screen(json!(["search"]), json!({}), json!({}), json!({})).unwrap();
+    assert!(search.to_string().contains("\"searchbar\""), "Inbox search uses full-width searchbar");
+
+    // 3. Interactive AI Thread Copilot: opens, extracts DRAFT, applies to composer, and sets Auto-reply direction
+    let copilot = phone.screen(json!(["copilot", ALICE]), json!({"thread": ALICE, "source": "SMS"}), json!({}), json!({})).unwrap();
+    assert!(copilot.to_string().contains("AI Copilot") && copilot.to_string().contains("Auto-reply with this direction"));
+    let used = phone.screen(json!(["copilotUse", ALICE, "Sounds awesome, see you at 7!"]), json!({"thread": ALICE, "source": "SMS"}), json!({}), json!({})).unwrap();
+    assert!(used.to_string().contains("Sounds awesome, see you at 7!"));
+
+    // 6. Appearance & Colors screen with live colorwheel node + save/reset
+    let app = phone.screen(json!(["appearance"]), json!({}), json!({}), json!({})).unwrap();
+    assert!(app.to_string().contains("\"colorwheel\""), "Appearance screen renders live colorwheel");
+    let saved = phone.screen(
+        json!(["appearanceSave"]),
+        json!({}),
+        json!({"theme": {"brightness": 65, "bg": 0, "out": -8368641, "in": -13947600, "accent": -9577488}}),
+        json!({}),
+    ).unwrap();
+    assert!(saved.to_string().contains("Appearance updated"));
+
+    // 7. Thread header passes thread key for circular contact avatar
+    let thread_view = phone.main(json!({"thread": ALICE, "source": "SMS"}), json!({}));
+    assert!(thread_view.to_string().contains(ALICE));
+
+    // 8. Automatic tone learning in draft_reply prompt (thread samples + global samples + tone notes, zero refusals)
+    let prompt_res = crate::run(&json!({
+        "op": "draft_reply",
+        "rows": [["INCOMING", "Can you do $29,500 out the door?"]],
+        "goal": "Negotiate car salesman down to $27,500, firm and casual",
+        "threadSamples": ["Nah that's still high, let's talk real numbers"],
+        "globalSamples": ["Yeah sounds good, 7pm?", "On my way in 10"],
+        "toneNotes": "Short, casual, direct",
+        "instructions": "",
+        "remote": false,
+        "automatic": true,
+        "sensitive": false,
+        "mask": false
+    })).unwrap();
+    let ptext = prompt_res["prompt"].as_str().unwrap();
+    assert!(ptext.contains("Nah that's still high"), "Includes thread-specific sent sample");
+    assert!(ptext.contains("On my way in 10"), "Includes global sent sample");
+    assert!(ptext.contains("Short, casual, direct"), "Includes explicit tone notes");
+    assert!(ptext.contains("Negotiate car salesman down to $27,500"), "Includes per-person goal & vibe");
+}

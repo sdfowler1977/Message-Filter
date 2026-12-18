@@ -70,7 +70,12 @@ pub(super) fn schema(v: &V) -> V {
     if version < 9 {
         sql.push("ALTER TABLE scheduled_sends ADD COLUMN error TEXT NOT NULL DEFAULT ''");
     }
-    json!({"version":version.max(9),"statements":sql})
+    sql.extend([
+        "CREATE INDEX IF NOT EXISTS messages_inbox ON messages(archived,category,source,stamp DESC,id DESC)",
+        "CREATE INDEX IF NOT EXISTS messages_sender_stamp ON messages(sender,stamp DESC,id DESC)",
+        "CREATE INDEX IF NOT EXISTS members_thread ON members(thread)",
+    ]);
+    json!({"version":version.max(10),"statements":sql})
 }
 
 fn settings(p: &V) -> V {

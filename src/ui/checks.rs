@@ -22,7 +22,7 @@ fn navigation_and_storage_queries_follow_the_screen() {
         json!(["main"]),
         json!({}),
         json!({"receive":true}),
-        json!([[[0]], []]),
+        json!([[], [], []]),
     );
     let root = &view["view"]["effects"];
     for key in ["Inbox", "Junk"] {
@@ -37,10 +37,10 @@ fn navigation_and_storage_queries_follow_the_screen() {
         let next = ui(act, json!({}), json!({}), json!([]));
         assert_eq!(next["view"]["state"]["page"], key);
     }
-    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[[0]],[]]});
+    let q = json!({"action":["main"],"state":{"search":"a' OR 1=1","page":"Junk"},"prefs":{"group":true},"replies":[[],[],[],[]]});
     let v = preview(&q).unwrap();
     assert_eq!(v["calls"][0], json!(["contactSearch", "a' OR 1=1"]));
-    let stmt = &v["calls"][1];
+    let stmt = &v["calls"][3];
     assert!(s(&stmt[1]).contains("category=4"));
     assert!(!s(&stmt[1]).contains("OR 1=1"));
     assert_eq!(stmt[2], json!(["a' OR 1=1", "a' OR 1=1", "[]"]));

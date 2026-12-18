@@ -16,16 +16,31 @@ import org.json.*;
 // Android platform operations called by the native controller. No network input
 // or exported intent is accepted as a controller action.
 final class Platform {
-  // Display names for conversation addresses, from Android Contacts when permitted.
+  static final java.util.concurrent.ConcurrentHashMap<String,String> nameCache=new java.util.concurrent.ConcurrentHashMap<>();
+  static volatile long nameCacheAt=0;
+  // Display names for conversation addresses, cached in memory to avoid UI-thread Binder IPC storms.
   static JSONObject names(Context c,JSONArray numbers){
     JSONObject out=j();
     if(c.checkSelfPermission("android.permission.READ_CONTACTS")!=0)return out;
+    long now=System.currentTimeMillis();
+    if(now-nameCacheAt>300_000L){nameCache.clear();nameCacheAt=now;}
     for(int i=0;i<numbers.length();i++){
       String n=numbers.optString(i);
       if(n.isEmpty()||out.has(n))continue;
+      String cached=nameCache.get(n);
+      if(cached!=null){
+        if(!cached.isEmpty())try{out.put(n,cached);}catch(Exception ignored){}
+        continue;
+      }
+      String found="";
       try(Cursor cur=c.getContentResolver().query(Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI,Uri.encode(n)),new String[]{ContactsContract.PhoneLookup.DISPLAY_NAME},null,null,null)){
-        if(cur!=null&&cur.moveToFirst())out.put(n,cur.getString(0));
+        if(cur!=null&&cur.moveToFirst()){
+          String v=cur.getString(0);
+          if(v!=null)found=v;
+        }
       }catch(Exception e){}
+      nameCache.put(n,found);
+      if(!found.isEmpty())try{out.put(n,found);}catch(Exception ignored){}
     }
     return out;
   }
@@ -66,6 +81,13 @@ final class Platform {
     out.put("aiMaxReplies",p.getInt("aiMaxReplies",3));
     out.put("aiCooldownSec",p.getInt("aiCooldownSec",60));
     out.put("aiInstructions",get("aiInstructions"));
+    out.put("aiLearnTone",p.getBoolean("aiLearnTone",true));
+    out.put("aiTone",get("aiTone"));
+    out.put("themeBrightness",p.getInt("themeBrightness",8));
+    out.put("themeBg",p.getInt("themeBg",0));
+    out.put("themeOut",p.getInt("themeOut",0xff7c4dff));
+    out.put("themeIn",p.getInt("themeIn",0xff2b2d31));
+    out.put("themeAccent",p.getInt("themeAccent",0xff6ddbf0));
     out.put("attachName",get("attachName"));
     JSONArray simsArr=new JSONArray();
     try{
@@ -167,6 +189,11 @@ final class Platform {
       case "generate":{
         String raw=DispatchJob.model(c,(JSONArray)DispatchJob.change(c,r));
         return invoke("reply_options","answer",raw);
+      }
+      case "copilotReply":{
+        String prompt=r.getString(2);
+        String route=r.optString(3,"");
+        return DispatchJob.model(c,a(route,prompt));
       }
       case "resolve":DispatchJob.finishMessage(c,r.getLong(1));break;
       case "feedLoad":return Lists.load(c,r.getString(1));
@@ -321,6 +348,9 @@ final class Platform {
         c.requestPermissions(new String[]{"android.permission."+r.getString(1)},r.getInt(2));break;
       case "permissionCalendar":
         c.permissionCalendar();break;
+      case "applyTheme":c.applyTheme();break;
+      case "pickAvatar":c.pickAvatar(r.getString(1));break;
+      case "clearAvatar":c.clearAvatar(r.getString(1));break;
       case "notification":
         if(Build.VERSION.SDK_INT>=33&&!c.granted("POST_NOTIFICATIONS"))
           c.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},12);

@@ -25,17 +25,28 @@ pub(super) fn app_name(package: &str) -> String {
     }
 }
 
-fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
+fn active_cats(nav: &V) -> Vec<String> {
+    items(&nav["filters"])
+        .iter()
+        .filter_map(|v| v.as_str().map(String::from))
+        .filter(|c| CATS.iter().take(4).any(|x| x == c))
+        .collect()
+}
+
+fn selection(nav: &V, p: &V, named: &V, has_delivery: bool) -> (String, Vec<String>) {
     let page = s(&nav["page"]);
     let search = s(&nav["search"]);
+    let cats = active_cats(nav);
     // Search from the top level covers every folder and category, like mail apps.
-    let everywhere = !search.is_empty() && matches!(page, "" | "Inbox") && s(&nav["filter"]).is_empty();
+    let everywhere = !search.is_empty() && matches!(page, "" | "Inbox") && s(&nav["filter"]).is_empty() && cats.is_empty();
     let mut sql = if everywhere {
         " FROM messages WHERE 1".to_owned()
     } else {
         format!(" FROM messages WHERE archived={}", u8::from(page == "Archive"))
     };
-    sql.push_str(" AND id NOT IN (SELECT id FROM delivery)");
+    if has_delivery {
+        sql.push_str(" AND id NOT IN (SELECT id FROM delivery)");
+    }
     let mut args = vec![];
     match page {
         _ if everywhere => (),
@@ -47,6 +58,15 @@ fn selection(nav: &V, p: &V, named: &V) -> (String, Vec<String>) {
         sql.push_str(" AND source IN ('SMS','MMS','Sent')");
     } else if p["source"] == "Chats" {
         sql.push_str(" AND source NOT IN ('SMS','MMS','Sent')");
+    }
+    if !cats.is_empty() && !everywhere && page != "Junk" {
+        let idxs: Vec<String> = cats
+            .iter()
+            .filter_map(|c| CATS.iter().position(|t| t == c).map(|i| i.to_string()))
+            .collect();
+        if !idxs.is_empty() {
+            sql.push_str(&format!(" AND category IN ({})", idxs.join(",")));
+        }
     }
     let f = s(&nav["filter"]);
     if f == "Unread" {
@@ -114,18 +134,37 @@ impl Ui<'_> {
             return self.conversation();
         }
         let f = s(&self.nav["filter"]).to_string();
+        let cats = active_cats(&self.nav);
         let search = s(&self.nav["search"]).to_string();
+        let page = s(&self.nav["page"]).to_string();
         let group = self.p["group"] != false;
-        let mut chips = vec![if f.is_empty() {
-            link("Filters", "filters")
+        let mut n = vec![];
+        if matches!(page.as_str(), "" | "Inbox") {
+            let all_active = f.is_empty() && cats.is_empty();
+            let mut pills = vec![json!(["button", "All", ["toggleCat", "All"], all_active])];
+            for c in ["General", "Notification", "Promotion", "Transaction"] {
+                let on = cats.iter().any(|x| x == c) || f == c;
+                pills.push(json!(["button", c, ["toggleCat", c], on]));
+            }
+            pills.push(json!(["button", "Unread", ["toggleCat", "Unread"], f == "Unread"]));
+            pills.push(json!(["button", "Starred", ["toggleCat", "Starred"], f == "Starred"]));
+            pills.push(link("Filters", "filters"));
+            if !search.is_empty() {
+                pills.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
+            }
+            n.push(chipbar(pills));
         } else {
-            primary(&f, json!(["filters"]))
-        }];
-        if !search.is_empty() {
-            chips.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
+            let mut chips = vec![if f.is_empty() {
+                link("Filters", "filters")
+            } else {
+                primary(&f, json!(["filters"]))
+            }];
+            if !search.is_empty() {
+                chips.push(primary(format!("Clear \u{201c}{search}\u{201d}"), json!(["search"])));
+            }
+            n.push(line(chips));
         }
-        let mut n = vec![line(chips)];
-        if !flag(&self.p["primary"]) && search.is_empty() && matches!(s(&self.nav["page"]), "" | "Inbox") {
+        if !flag(&self.p["primary"]) && search.is_empty() && matches!(page.as_str(), "" | "Inbox") {
             n.push(primary("Make Spam Denied your default texting app", json!(["requestRole"])));
         }
         let named = if search.is_empty() {
@@ -133,30 +172,47 @@ impl Ui<'_> {
         } else {
             self.call(json!(["contactSearch", search]))?
         };
-        let (sql, params) = selection(&self.nav, &self.p, &named);
+        let has_delivery = !items(&self.query("SELECT 1 FROM delivery LIMIT 1", json!([]))?).is_empty();
+        let group_threads: std::collections::HashSet<i64> = if group {
+            items(&self.query("SELECT thread FROM members GROUP BY thread HAVING count(*)>1", json!([]))?)
+                .iter()
+                .map(|r| num(&r[0]))
+                .collect()
+        } else {
+            std::collections::HashSet::new()
+        };
+        let (sql, params) = selection(&self.nav, &self.p, &named, has_delivery);
+        let fast_key = if group_threads.is_empty() {
+            "sender||'|'||(CASE WHEN thread>0 OR source IN ('SMS','Sent','MMS') THEN 'SMS' ELSE source END)"
+        } else {
+            KEY
+        };
         let by = if group {
-            format!(" GROUP BY {KEY}")
+            format!(" GROUP BY {fast_key}")
         } else {
             String::new()
         };
-        let total = num(&self.query(
-            &format!("SELECT count(*) FROM (SELECT 1{sql}{by})"),
-            json!(params),
-        )?[0][0]);
         let limit = num(&self.nav["limit"]).max(PAGE);
+        let fetch_limit = limit + 1;
         let (extra, order) = if group {
             (
-                "count(*),max(printf('%020d:%020d',stamp,id)),thread",
-                "max(printf('%020d:%020d',stamp,id)) DESC",
+                "count(*),max(stamp),thread",
+                "max(stamp) DESC,max(id) DESC",
             )
         } else {
-            ("1,'',thread", "stamp DESC,id DESC")
+            ("1,stamp,thread", "stamp DESC,id DESC")
         };
-        let rows = self.query(
-            &format!("SELECT {COLUMNS},{extra}{sql}{by} ORDER BY {order} LIMIT {limit}"),
+        let mut all_rows = items(&self.query(
+            &format!("SELECT {COLUMNS},{extra}{sql}{by} ORDER BY {order} LIMIT {fetch_limit}"),
             json!(params),
-        )?;
-        if total == 0 {
+        )?)
+        .to_vec();
+        let has_more = (all_rows.len() as i64) > limit;
+        if has_more {
+            all_rows.truncate(limit as usize);
+        }
+        let rows = V::Array(all_rows);
+        if items(&rows).is_empty() {
             let access = flag(&self.p["receive"]);
             let title = if !access {
                 "Incoming SMS is off"
@@ -195,7 +251,7 @@ impl Ui<'_> {
             let from = s(&m[0]);
             let tid = num(&m[11]);
             let group_key = format!("group:{tid}");
-            let is_group = group && tid > 0 && self.members(tid)?.len() > 1;
+            let is_group = group && tid > 0 && group_threads.contains(&tid);
             let tkey = if is_group { group_key.clone() } else { from.to_owned() };
             let meta = meta_map.get(&tkey).cloned().unwrap_or_default();
             let title = if is_group { self.title_of(&group_key)? } else { String::new() };
@@ -244,7 +300,7 @@ impl Ui<'_> {
         }
         n.extend(pinned_cards);
         n.extend(normal_cards);
-        if total > limit {
+        if has_more {
             n.push(json!(["more", ["more"], "bottom"]));
         }
         Ok(n)
@@ -257,19 +313,33 @@ impl Ui<'_> {
         let tid: i64 = who.strip_prefix("group:").and_then(|t| t.parse().ok()).unwrap_or(0);
         // A group is its Android thread; a one-to-one conversation is the number's texts plus
         // chat messages joined to its thread, never that number's group threads.
+        let has_delivery = !items(&self.query("SELECT 1 FROM delivery LIMIT 1", json!([]))?).is_empty();
+        let has_groups = !is_group && !items(&self.query("SELECT 1 FROM members GROUP BY thread HAVING count(*)>1 LIMIT 1", json!([]))?).is_empty();
+        let del_clause = if has_delivery { " AND id NOT IN (SELECT id FROM delivery)" } else { "" };
+        let grp_clause = if has_groups { format!(" AND thread NOT IN {GROUPS}") } else { String::new() };
+        let search_clause = if found.is_empty() { "" } else { " AND instr(lower(body),lower(?4))>0" };
         let base = if is_group {
-            " FROM messages WHERE thread=?1 AND ?2=?2 AND ?3=?3 AND instr(lower(body),lower(?4))>0 AND id NOT IN (SELECT id FROM delivery)".to_owned()
+            format!(" FROM messages WHERE thread=?1 AND ?2=?2 AND ?3=?3{search_clause}{del_clause}")
         } else {
-            format!(" FROM messages WHERE sender=?2 AND (({SOURCE})=?3 OR (thread>0 AND ?3='SMS')) AND thread NOT IN {GROUPS} AND ?1=?1 AND instr(lower(body),lower(?4))>0 AND id NOT IN (SELECT id FROM delivery)")
+            format!(" FROM messages WHERE sender=?2 AND (({SOURCE})=?3 OR (thread>0 AND ?3='SMS')){grp_clause} AND ?1=?1{search_clause}{del_clause}")
         };
-        let args = json!([tid, who, src, found]);
-        let total = num(&self.query(&format!("SELECT count(*){base}"), args.clone())?[0][0]);
+        let args = if found.is_empty() { json!([tid, who, src]) } else { json!([tid, who, src, found]) };
         let limit = num(&self.nav["threadLimit"]).max(PAGE);
+        let fetch_limit = limit + 1;
+        let total = if found.is_empty() {
+            0
+        } else {
+            num(&self.query(&format!("SELECT count(*){base}"), args.clone())?[0][0])
+        };
         let mut rows = items(&self.query(
-            &format!("SELECT {COLUMNS}{base} ORDER BY stamp DESC,id DESC LIMIT {limit}"),
+            &format!("SELECT {COLUMNS}{base} ORDER BY stamp DESC,id DESC LIMIT {fetch_limit}"),
             args,
         )?)
         .to_vec();
+        let has_more = (rows.len() as i64) > limit;
+        if has_more {
+            rows.truncate(limit as usize);
+        }
         let names = if is_group {
             let senders: Vec<V> = rows.iter().map(|m| m[0].clone()).collect();
             self.names(senders)?
@@ -281,7 +351,7 @@ impl Ui<'_> {
         if !found.is_empty() {
             n.push(line(vec![primary(format!("Clear \u{201c}{found}\u{201d} · {total} found"), json!(["search"]))]));
         }
-        if total > limit {
+        if has_more {
             n.push(json!(["more", ["more"], "top"]));
         }
         let now = self.p["now"].as_i64().unwrap_or(0);
@@ -443,7 +513,7 @@ impl Ui<'_> {
             if thread.is_empty() {
                 json!(["header", heading, [["back", "Back", ["back"]], ["search", format!("Search {heading}"), ["search"]], ["actions", "Settings", ["settings"]]]])
             } else {
-                json!(["header", heading, [["back", "Back", ["back"]], ["search", "Search this conversation", ["search"]], ["actions", "Conversation settings", ["settings"]]]])
+                json!(["header", heading, [["back", "Back", ["back"]], ["search", "Search this conversation", ["search"]], ["actions", "Conversation settings", ["settings"]]], thread])
             }
         } else {
             json!(["header", heading, [["actions", "Settings", ["settings"]], ["search", "Search", ["search"]]]])
@@ -480,10 +550,14 @@ impl Ui<'_> {
             let actions = if on {
                 line(vec![
                     note(if s(&status).is_empty() { "AI is on".to_owned() } else { format!("AI  ·  {}", s(&status)) }),
+                    button("AI Copilot", json!(["copilot", thread])),
                     button(if s(&status).contains("Failed") { "Retry" } else { "Reply now" }, json!(["replyNow", thread])),
                 ])
             } else {
-                line(vec![button("Suggest replies", task(json!(["suggest_replies", thread])))])
+                line(vec![
+                    primary("AI Copilot", json!(["copilot", thread])),
+                    button("Suggest replies", task(json!(["suggest_replies", thread]))),
+                ])
             };
             json!([
                 "stack",
@@ -620,8 +694,7 @@ impl Ui<'_> {
             "search" if !s(&self.nav["thread"]).is_empty() && s(&self.nav["threadSearch"]).is_empty() => self.show(
                 "Search",
                 vec![
-                    field("q", "Search this conversation", "", "text"),
-                    primary("Search", json!(["threadSearch"])),
+                    searchbar("q", "Search this conversation", "", json!(["threadSearch"])),
                 ],
             ),
             "search" if !s(&self.nav["thread"]).is_empty() => {
@@ -647,13 +720,12 @@ impl Ui<'_> {
                 self.show(
                     "Search",
                     vec![
-                        field("q", &hint, "", "text"),
+                        searchbar("q", &hint, "", json!(["searchSubmit"])),
                         note(if hint == "Search all messages" {
                             "Covers every folder and category, including Junk and Archive."
                         } else {
                             "Covers only this folder. Search from the main list to cover everything."
                         }),
-                        primary("Search", json!(["searchSubmit"])),
                     ],
                 );
             }
@@ -697,9 +769,35 @@ impl Ui<'_> {
                         if a[1] == "Junk" && matches!(s(&self.nav["page"]), "" | "Inbox") {
                             self.nav["page"] = json!("Junk");
                         }
+                        self.nav["filters"] = json!([]);
                         self.nav["filter"] = json!(if a[1] == "All" { "" } else { s(&a[1]) });
                         self.close(1);
                     }
+                }
+                self.refresh();
+            }
+            "toggleCat" => {
+                let target = s(&a[1]);
+                self.nav["limit"] = json!(0);
+                if target == "All" {
+                    self.nav["filters"] = json!([]);
+                    self.nav["filter"] = json!("");
+                } else if matches!(target, "Unread" | "Starred") {
+                    self.nav["filter"] = json!(if s(&self.nav["filter"]) == target { "" } else { target });
+                } else if CATS.iter().take(4).any(|c| *c == target) {
+                    let mut cats = active_cats(&self.nav);
+                    // Migrate legacy single-category filter if present
+                    let cur_f = s(&self.nav["filter"]).to_string();
+                    if CATS.iter().take(4).any(|c| *c == cur_f) && !cats.contains(&cur_f) {
+                        cats.push(cur_f);
+                        self.nav["filter"] = json!("");
+                    }
+                    if let Some(pos) = cats.iter().position(|c| c == target) {
+                        cats.remove(pos);
+                    } else {
+                        cats.push(target.to_owned());
+                    }
+                    self.nav["filters"] = json!(cats);
                 }
                 self.refresh();
             }

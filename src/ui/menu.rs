@@ -46,6 +46,8 @@ const INDEX: &[(&str, &str, &str, &str)] = &[
     ("Automation simulator · try a message", "Automations", "autoSim", ""),
     ("Optional: hide numbers, links and emails from AI models on other computers · privacy mask", "AI › AI responses", "settingsGroup", "AI responses"),
     ("Default texting app", "Settings", "requestRole", ""),
+    ("Appearance · colors, brightness, theme, bubbles", "Message", "appearance", ""),
+    ("My tone & voice · auto-learn from sent messages", "AI › AI responses", "settingsGroup", "AI responses"),
     ("AI replies in a row", "AI › AI responses", "aiLimit", ""),
     ("AI reply pace / cooldown", "AI › AI responses", "aiPace", ""),
     ("Category handling · which categories AI answers", "AI", "settingsGroup", "Category handling"),
@@ -187,6 +189,7 @@ impl Ui<'_> {
                         row("AI", ai, json!(["threadGroup", "AI"])),
                         row("Automations", "Follow-ups, takeover and what automations remember".into(), json!(["autoThread", thread])),
                         row("Media, files & links", "Photos, documents and links in this conversation".into(), json!(["threadMedia", thread])),
+                        button("Set contact photo", json!(["pickAvatar", thread])),
                         button("Calendar (C12 availability & events)", json!(["calendarScreen", thread])),
                         group_node,
                         button("Reset all to global", json!(["threadReset"])),
@@ -198,7 +201,7 @@ impl Ui<'_> {
                 self.show(
                     "Settings",
                     vec![
-                        line(vec![field("q", "Search all settings", "", "single"), button("Search", json!(["settingsSearch"]))]),
+                        searchbar("q", "Search all settings", "", json!(["settingsSearch"])),
                         button("Set up with AI assistant", json!(["assistantSetup", ""])),
                         row(
                             "Default texting app",
@@ -255,6 +258,7 @@ impl Ui<'_> {
                         note("Keeping junk out of the system inbox needs the default SMS role. Held texts stay recoverable here."),
                     ],
                     "Message" => vec![
+                        link("Appearance & Colors", "appearance"),
                         json!(["button", "Notifications", ["settingsGroup", "Notifications"], false]),
                         json!(["button", "Privacy", ["settingsGroup", "Privacy"], false]),
                         json!(["button", "Conversation list", ["settingsGroup", "Conversation list"], false]),
@@ -327,6 +331,11 @@ impl Ui<'_> {
                         note("Your own rules for every AI reply, in plain words, for example “never discuss money or account details” or “keep scammers talking and ask who they work for”. A conversation can have its own instructions that replace these."),
                         field("aiInstructions", "Instructions for AI replies", s(&self.p["aiInstructions"]), "lines"),
                         button("Save instructions", json!(["aiInstructionsSave"])),
+                        accent("My tone & voice"),
+                        self.toggle("aiLearnTone", "Auto-learn my tone from sent messages", true),
+                        note("Automatically samples your recent sent texts in each thread (and across your inbox for new contacts) so the AI mirrors how you actually talk."),
+                        field("aiTone", "My tone & style notes (e.g. short, casual, direct, playful)", s(&self.p["aiTone"]), "lines"),
+                        button("Save tone notes", json!(["aiToneSave"])),
                         self.toggle("aiSensitive", "Optional rule: skip codes, bank and payment texts", false),
                         note("Off by default. When on, the AI leaves texts with one-time codes, account, card, payment or bank words, or 4–8 digit numbers for you, and the conversation shows why."),
                         self.toggle("aiMask", "Optional: hide numbers, links and emails from AI models on other computers", false),
@@ -344,7 +353,7 @@ impl Ui<'_> {
                 };
                 let mut n = n;
                 if matches!(name.as_str(), "Filter" | "Message" | "AI") {
-                    n.insert(0, line(vec![field("q", &format!("Search {name} settings"), "", "single"), button("Search", json!(["settingsSearch", name]))]));
+                    n.insert(0, searchbar("q", &format!("Search {name} settings"), "", json!(["settingsSearch", name])));
                     n.push(button(format!("Set up {name} with AI assistant"), json!(["assistantSetup", name])));
                 }
                 self.show(&name, n);
@@ -437,6 +446,74 @@ impl Ui<'_> {
                 }
                 self.store(json!({"aiInstructions":text}))?;
                 self.toast(if text.is_empty() { "Instructions cleared" } else { "Instructions saved" });
+            }
+            "aiToneSave" => {
+                self.store(json!({"aiTone": s(&self.fields["aiTone"]).trim()}))?;
+                self.toast("Tone & voice notes saved");
+            }
+            "appearance" => {
+                let bright = self.p["themeBrightness"].as_i64().unwrap_or(8).clamp(0, 100);
+                let bg = self.p["themeBg"].as_i64().unwrap_or(0);
+                let out_c = self.p["themeOut"].as_i64().unwrap_or(0xff7c4dff_u32 as i32 as i64);
+                let in_c = self.p["themeIn"].as_i64().unwrap_or(0xff2b2d31_u32 as i32 as i64);
+                let acc = self.p["themeAccent"].as_i64().unwrap_or(0xff6ddbf0_u32 as i32 as i64);
+                self.show(
+                    "Appearance & Colors",
+                    vec![
+                        note("Lighten the theme with the brightness slider, or drag the color wheel to customize bubbles, background tint, and accent color live."),
+                        json!(["colorwheel", "theme", bright, bg, out_c, in_c, acc]),
+                        line(vec![
+                            primary("Apply colors", json!(["appearanceSave"])),
+                            button("Reset to defaults", json!(["appearanceReset"])),
+                        ]),
+                    ],
+                );
+            }
+            "appearanceSave" => {
+                let v = &self.fields["theme"];
+                let bright = v["brightness"].as_i64().unwrap_or(8).clamp(0, 100);
+                let bg = v["bg"].as_i64().unwrap_or(0);
+                let out_c = v["out"].as_i64().unwrap_or(0xff7c4dff_u32 as i32 as i64);
+                let in_c = v["in"].as_i64().unwrap_or(0xff2b2d31_u32 as i32 as i64);
+                let acc = v["accent"].as_i64().unwrap_or(0xff6ddbf0_u32 as i32 as i64);
+                self.store(json!({
+                    "themeBrightness": bright,
+                    "themeBg": bg,
+                    "themeOut": out_c,
+                    "themeIn": in_c,
+                    "themeAccent": acc,
+                }))?;
+                self.call(json!(["applyTheme"]))?;
+                self.close(1);
+                self.refresh();
+                self.toast("Appearance updated");
+            }
+            "appearanceReset" => {
+                self.store(json!({
+                    "themeBrightness": 8,
+                    "themeBg": 0,
+                    "themeOut": 0xff7c4dff_u32 as i32 as i64,
+                    "themeIn": 0xff2b2d31_u32 as i32 as i64,
+                    "themeAccent": 0xff6ddbf0_u32 as i32 as i64,
+                }))?;
+                self.call(json!(["applyTheme"]))?;
+                self.close(1);
+                self.refresh();
+                self.toast("Appearance reset to defaults");
+            }
+            "pickAvatar" => {
+                let who = s(&a[1]).to_owned();
+                if !who.is_empty() {
+                    self.call(json!(["pickAvatar", who]))?;
+                }
+            }
+            "clearAvatar" => {
+                let who = s(&a[1]).to_owned();
+                if !who.is_empty() {
+                    self.call(json!(["clearAvatar", who]))?;
+                    self.refresh();
+                    self.toast("Custom contact photo removed");
+                }
             }
             "threadInstructionsSave" => {
                 required(&thread, "Open a conversation first")?;

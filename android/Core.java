@@ -33,6 +33,8 @@ class Core {
     SQLiteDatabase inbox=c.openOrCreateDatabase("inbox",0,null);
     try {
       inbox.enableWriteAheadLogging();
+      try (Cursor pr = inbox.rawQuery("PRAGMA cache_size=-8000", null)) { pr.moveToFirst(); }
+      try (Cursor pr = inbox.rawQuery("PRAGMA temp_store=MEMORY", null)) { pr.moveToFirst(); }
       JSONObject schema=(JSONObject)invoke("schema","version",inbox.getVersion(),
           "presets",p.getBoolean("areaDefaults",false));
       JSONArray statements=schema.getJSONArray("statements");
