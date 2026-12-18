@@ -1,6 +1,17 @@
-# Spam Denied 0.01.004 verification
+# Spam Denied 0.01.016 verification
 
-[Spam-Denied-0.01.004.apk](distribution/Spam-Denied-0.01.004.apk) uses package local.filter, version 0.01.004, version code 14, signed with the same release certificate as 0.01.002 and 0.01.003 (SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68), so it installs directly over 0.01.003. [Install and migration](README.md).
+[Spam-Denied-0.01.016.apk](distribution/Spam-Denied-0.01.016.apk) uses package local.filter, version 0.01.016, version code 26, signed with the same release certificate as earlier 0.01.x releases (SHA-256 b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68), so it installs directly over them. APK SHA-256 ac92a3c0f1308dd2431e4df7d84f50a2e94b3f59ad9ab6eabd92b04820db587c. It is the only package in `distribution/`. [Install and migration](README.md).
+
+## 0.01.014 to 0.01.016
+
+0.01.015 added per-number AI exclusions: a global AI replies switch, a Reply to unknown numbers switch, the AI replies by contact list, the Excluded numbers list, and a per-conversation AI replies toggle. 0.01.016 fixes the upgrade migration so that upgrading never turns on AI replies that were off before.
+
+- **Automated tests:** 176 Rust lib tests pass (`cargo test --locked`), including upgrade tests: an upgrade with 0 AI-on threads leaves 0 numbers receiving AI; an upgrade with some Auto-reply threads leaves exactly those receiving AI; and 0.01.015 to 0.01.016 repairs a phone that already ran the 0.01.015 migration.
+- **Release APK:** signed with the release key; signature verified (v3) and certificate SHA-256 matches b7ee4c88c7cbc552a0cf7337d6e82f80191438a11c6782af6342ec81710a8f68. versionCode 26, versionName 0.01.016.
+- **Device R5CY93KHVMV:** 0.01.016 was installed as an update (`adb install -r`) over 0.01.015. The app was left stopped afterwards and was not opened, so the migration result and the new screens were not checked on that device.
+- **Pending:** the live test on Bob's phone (R5CY70DXDZZ), including confirming that 7024085188 and (727) 308-8360 are excluded, and screenshots of the AI settings, excluded list and per-contact toggle.
+
+## Earlier verification (historical)
 
 ## 0.01.004 emulator verification
 
