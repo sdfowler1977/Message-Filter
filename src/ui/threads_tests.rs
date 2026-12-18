@@ -1393,3 +1393,82 @@ fn v009_group_scheduled_send_passes_selected_sim_to_send_mms() {
     }).unwrap();
     assert_eq!(sent_sub, json!(2), "group scheduled send passes its SIM subscription");
 }
+
+fn v010_finish(phone: &Phone, id: i64, now: i64) -> Vec<V> {
+    phone.calls.borrow_mut().clear();
+    let _ = crate::ui::delivery::work(&json!({"action":["finish", id],"primary":true,"hold":true,"now":now}), &mut |cmd| {
+        phone.calls.borrow_mut().push(cmd.clone());
+        match cmd[0].as_str().unwrap_or("") {
+            "query" => Ok(phone.sql(s(&cmd[1]), &cmd[2])),
+            "exec" => { phone.exec(s(&cmd[1]), &cmd[2]); Ok(json!(true)) }
+            _ => Ok(json!(true)),
+        }
+    }).unwrap();
+    phone.calls.borrow().clone()
+}
+fn v010_count(phone: &Phone, sql: &str, id: i64) -> i64 {
+    phone.db.query_row(sql, rusqlite::params![id], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn v010_mms_placeholder_completed_and_failed_downloads() {
+    // (a) placeholder still downloading: finish keeps it held and does not reply
+    let phone = Phone::new();
+    let mid = phone.text(ALICE, "Multimedia message downloading…", 3000, "MMS", 0);
+    phone.db.execute("INSERT INTO delivery VALUES(?1, 601000)", rusqlite::params![mid]).unwrap();
+    phone.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    let calls = v010_finish(&phone, mid, 10_000);
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM delivery WHERE id=?", mid), 1, "placeholder MMS stays held");
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM replies WHERE id=?", mid), 0, "no AI reply to the downloading placeholder");
+    assert!(!calls.iter().any(|c| c[0] == "alert"), "no alert while still downloading");
+
+    // (b) completed download: sender resolved, thread unarchived (Java side), AI reply queued with attachment text
+    phone.db.execute("UPDATE messages SET body='Here is the contract',archived=1,seen=0 WHERE id=?1", rusqlite::params![mid]).unwrap();
+    phone.db.execute("UPDATE messages SET archived=0 WHERE sender=?1", rusqlite::params![ALICE]).unwrap();
+    phone.db.execute(
+        "INSERT INTO attachments(message_id,name,mime,path,text,stamp) VALUES(?1,'contract.docx','application/vnd.openxmlformats-officedocument.wordprocessingml.document','3.1','Lease ends March 31',3000)",
+        rusqlite::params![mid],
+    ).unwrap();
+    let calls = v010_finish(&phone, mid, 20_000);
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM delivery WHERE id=?", mid), 0, "completed MMS is released");
+    assert_eq!(v010_count(&phone, "SELECT count(*) FROM replies WHERE id=?", mid), 1, "completed MMS queues an AI reply");
+    assert!(calls.iter().any(|c| c[0] == "alert"), "completed MMS notifies the user");
+    let cfg = phone.background(json!(["agentRead", ALICE]), json!({}));
+    let step = phone.background(json!(["step", [ALICE, mid, cfg[6], ""], null]), json!({"primary": true}));
+    assert!(step.to_string().contains("Lease ends March 31"), "AI prompt includes attachment text: {step}");
+
+    // (c) failed download: alert, release, but never AI-reply to the placeholder
+    let p2 = Phone::new();
+    let fid = p2.text(ALICE, "Multimedia message downloading…", 4000, "MMS", 0);
+    p2.db.execute("UPDATE messages SET reason='MMS download failed',seen=0 WHERE id=?1", rusqlite::params![fid]).unwrap();
+    p2.db.execute("INSERT INTO delivery VALUES(?1, 604000)", rusqlite::params![fid]).unwrap();
+    p2.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    let calls = v010_finish(&p2, fid, 10_000);
+    assert_eq!(v010_count(&p2, "SELECT count(*) FROM delivery WHERE id=?", fid), 0, "failed MMS is released so it is visible");
+    assert_eq!(v010_count(&p2, "SELECT count(*) FROM replies WHERE id=?", fid), 0, "failed MMS never AI-replies to the placeholder");
+    assert!(calls.iter().any(|c| c[0] == "alert"), "failed MMS notifies the user");
+
+    // (c2) hold expired without any report: treated as failed, alerted, no AI reply
+    let p3 = Phone::new();
+    let xid = p3.text(ALICE, "Multimedia message downloading…", 5000, "MMS", 0);
+    p3.db.execute("UPDATE messages SET seen=0 WHERE id=?1", rusqlite::params![xid]).unwrap();
+    p3.db.execute("INSERT INTO delivery VALUES(?1, 605000)", rusqlite::params![xid]).unwrap();
+    p3.db.execute("INSERT INTO conversations(phone,ai_takeover_mode) VALUES(?1,'AUTO_REPLY')", rusqlite::params![ALICE]).unwrap();
+    let calls = v010_finish(&p3, xid, 700_000);
+    assert_eq!(v010_count(&p3, "SELECT count(*) FROM delivery WHERE id=?", xid), 0);
+    assert_eq!(v010_count(&p3, "SELECT count(*) FROM replies WHERE id=?", xid), 0);
+    assert!(calls.iter().any(|c| c[0] == "alert"));
+}
+
+#[test]
+fn v010_scheduled_send_stores_chosen_default_sim() {
+    let phone = Phone::new();
+    phone.screen(
+        json!(["scheduleSave", ALICE, 15]),
+        json!({}),
+        json!({"now": 1_000_000, "defaultSim": 3}),
+        json!({"schedBody": "See you soon"}),
+    ).unwrap();
+    let sub: i64 = phone.db.query_row("SELECT sub FROM scheduled_sends WHERE phone=?1", rusqlite::params![ALICE], |r| r.get(0)).unwrap();
+    assert_eq!(sub, 3, "scheduled send stores the chosen default SIM");
+}

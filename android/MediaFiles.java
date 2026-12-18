@@ -100,6 +100,20 @@ public final class MediaFiles extends ContentProvider {
     }
     return list;
   }
+  // After a download resolves the real sender, bring that conversation (or its group) back
+  // out of Archive; the initial notification may have been stored under "Carrier".
+  static void unarchiveMms(long mid,String sender){
+    try{
+      long tid=0;
+      try(Cursor q=db.rawQuery("SELECT thread FROM messages WHERE id=?",new String[]{Long.toString(mid)})){
+        if(q.moveToFirst())tid=q.getLong(0);
+      }
+      String key=sender==null?"":DispatchJob.norm(sender);
+      db.execSQL("UPDATE thread_meta SET archived=0 WHERE archived=1 AND (thread_key=? OR thread_key=?)",new Object[]{key,"group:"+tid});
+      if(tid>0)db.execSQL("UPDATE messages SET archived=0 WHERE (sender=? OR thread=?) AND archived=1",new Object[]{key,tid});
+      else db.execSQL("UPDATE messages SET archived=0 WHERE sender=? AND archived=1",new Object[]{key});
+    }catch(Exception ignored){}
+  }
   public static final class Received extends BroadcastReceiver {
     public void onReceive(Context c,Intent in){
       int code=getResultCode();long stamp=in.getLongExtra("stamp",0);
@@ -131,6 +145,7 @@ public final class MediaFiles extends ContentProvider {
           }
           if(mid<0)mid=Core.insert(from,finalBody,stamp,"MMS",j("category",0,"reason","MMS received"),0,0,0);
           else db.execSQL("UPDATE messages SET sender=?,body=? WHERE id=?",new Object[]{from,finalBody,mid});
+          unarchiveMms(mid,from);
           for(int i=0;i<list.length();i++){
             JSONArray pt=list.getJSONArray(i);
             String pmime=pt.getString(0);
@@ -156,8 +171,13 @@ public final class MediaFiles extends ContentProvider {
           }
         }catch(Exception e){
           p.edit().putString("mms"+stamp,"Download or format error").apply();error(c,e);
-          try(Cursor q=db.rawQuery("SELECT id FROM messages WHERE stamp=? AND source='MMS' LIMIT 1",new String[]{Long.toString(stamp)})){
-            if(q.moveToFirst())DispatchJob.finishMessage(c,q.getLong(0));
+          try(Cursor q=db.rawQuery("SELECT id,sender FROM messages WHERE stamp=? AND source='MMS' LIMIT 1",new String[]{Long.toString(stamp)})){
+            if(q.moveToFirst()){
+              long fid=q.getLong(0);
+              db.execSQL("UPDATE messages SET reason='MMS download failed' WHERE id=?",new Object[]{fid});
+              unarchiveMms(fid,q.getString(1));
+              DispatchJob.finishMessage(c,fid);
+            }
           }catch(Exception ignored){}
         }
         finally{Core.refresh(c);result.finish();}

@@ -53,6 +53,7 @@ public final class Delivery extends BroadcastReceiver {
   // Choose subscription-bound SmsManager only when READ_PHONE_STATE is held and accepted;
   // otherwise fall back cleanly to SmsManager.getDefault() to avoid Samsung One UI SecurityException (getGroupIdLevel1).
   static SmsManager smsManager(Context c, int sub) {
+    if (sub < 0) sub = p.getInt("defaultSim", -1);
     if (sub >= 0
         && c.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE)
             == android.content.pm.PackageManager.PERMISSION_GRANTED) {

@@ -281,8 +281,8 @@ impl Ui<'_> {
                 let due = now + mins * 60_000;
                 let tid: i64 = thread.strip_prefix("group:").and_then(|x| x.parse().ok()).unwrap_or(0);
                 self.exec(
-                    "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created) VALUES(?,?,?,?,-1,'pending',?)",
-                    json!([thread, tid, body, due, now]),
+                    "INSERT INTO scheduled_sends(phone,thread,body,due,sub,status,created) VALUES(?,?,?,?,?,'pending',?)",
+                    json!([thread, tid, body, due, self.p["defaultSim"].as_i64().unwrap_or(-1), now]),
                 )?;
                 self.exec("UPDATE conversations SET draft='' WHERE phone=?", json!([thread]))?;
                 let _ = self.call(json!(["engineTimer", due]));

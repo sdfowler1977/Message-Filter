@@ -117,10 +117,23 @@ impl Store<'_, '_> {
         Ok(json!([route, prompt["prompt"]]))
     }
     fn finish(&mut self, id: &V, v: &V) -> Result {
-        let rows=self.query("SELECT m.sender,m.body,m.category,m.stamp,m.seen,l.subscription FROM delivery d JOIN messages m ON m.id=d.id LEFT JOIN local_sms l ON l.message_id=m.id WHERE m.id=?",json!([id]))?;
+        let rows=self.query("SELECT m.sender,m.body,m.category,m.stamp,m.seen,l.subscription,m.source,m.reason,d.deadline FROM delivery d JOIN messages m ON m.id=d.id LEFT JOIN local_sms l ON l.message_id=m.id WHERE m.id=?",json!([id]))?;
         let m = &rows[0];
         if m.is_null() {
             return Ok(());
+        }
+        // An incoming MMS still showing its download placeholder is not finished yet: keep it
+        // held until MediaFiles.Received completes it or marks the download failed. If the hold
+        // ran out (download never reported back), treat it as failed.
+        let placeholder = s(&m[6]) == "MMS" && s(&m[1]) == "Multimedia message downloading…";
+        let mut mms_failed = s(&m[6]) == "MMS" && s(&m[7]) == "MMS download failed";
+        if placeholder {
+            let now = v["now"].as_i64().unwrap_or(0);
+            if now < m[8].as_i64().unwrap_or(i64::MAX) && !mms_failed {
+                return Ok(());
+            }
+            mms_failed = true;
+            self.exec("UPDATE messages SET reason='MMS download failed' WHERE id=?", json!([id]))?;
         }
         let key = s(&m[0]);
         let choice = handle(&json!({"op":"delivery","category":m[2],"quarantine":v["hold"]}))?;
@@ -132,8 +145,12 @@ impl Store<'_, '_> {
             self.exec("DELETE FROM local_sms WHERE message_id=?", json!([id]))?;
         }
         self.exec("DELETE FROM delivery WHERE id=?", json!([id]))?;
-        if choice["alert"] == true && m[4] == 0 {
+        // Received or failed MMS always notifies unless the thread is muted (alert checks mute).
+        if (choice["alert"] == true || s(&m[6]) == "MMS") && m[4] == 0 {
             (self.0)(json!(["alert", id, m]))?;
+        }
+        if mms_failed {
+            return Ok(());
         }
         {
             let cfg = self.cfg(key)?;

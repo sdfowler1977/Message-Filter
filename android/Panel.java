@@ -1194,6 +1194,8 @@ public class Panel extends Activity {
         // keyboard are never lost when a new message arrives.
         String key=viewKey();
         if(composerField==null||!key.equals(composerKey)){
+          // Switching threads: save the previous thread's typed draft now instead of dropping it.
+          flushPendingDraft();
           String initDraft=n.optString(7,"");
           String draftThread=n.optString(8,"");
           composerField=field(n.getString(2),initDraft);composerField.setMaxLines(5);

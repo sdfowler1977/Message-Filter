@@ -324,7 +324,10 @@ class Core {
         if(sms && id>=0 && notify)db.execSQL("INSERT INTO delivery VALUES(?,?)",new Object[]{id,d.getLong("deadline")});
         // Held until the download finishes (MediaFiles.Received calls finishMessage); the far
         // deadline only lets the delivery job release it if the download never completes.
-        if(mms && id>=0)db.execSQL("INSERT OR REPLACE INTO delivery VALUES(?,?)",new Object[]{id,System.currentTimeMillis()+600_000L});
+        if(mms && id>=0){
+          db.execSQL("INSERT OR REPLACE INTO delivery VALUES(?,?)",new Object[]{id,System.currentTimeMillis()+600_000L});
+          DispatchJob.schedule(c);
+        }
         if (deliver && id >= 0) db.execSQL("INSERT INTO local_sms VALUES(?,?)", new Object[] {id, sub});
         db.setTransactionSuccessful();
       } finally {
@@ -354,7 +357,12 @@ class Core {
   }
 
   static void alert(Context c,long id,String sender,String body,int cat){
-    if (!p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
+    // Received or failed MMS notifies unless its thread is muted, whatever the category alerts say.
+    boolean mms=false;
+    try(Cursor sq=db.rawQuery("SELECT source FROM messages WHERE id=?",new String[]{Long.toString(id)})){
+      mms=sq.moveToFirst()&&"MMS".equals(sq.getString(0));
+    }catch(Exception ignored){}
+    if (!mms && !p.getBoolean("alert" + cat, cat != 1 && cat != 4)) return;
     try(Cursor mq=db.rawQuery("SELECT muted FROM thread_meta WHERE thread_key=?",new String[]{sender})){
       if(mq.moveToFirst()&&mq.getInt(0)!=0)return;
     }catch(Exception ignored){}
