@@ -284,6 +284,15 @@ public final class Delivery extends BroadcastReceiver {
   public static final class Media extends BroadcastReceiver {
     public void onReceive(Context c, Intent in) {
       if (!Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION.equals(in.getAction())) return;
+      final PendingResult done = goAsync();
+      final PowerManager.WakeLock awake = DispatchJob.hold(c.getApplicationContext());
+      final Context app = c.getApplicationContext();
+      io.execute(() -> {
+        try { media(app, in); }
+        finally { DispatchJob.release(awake); done.finish(); }
+      });
+    }
+    static void media(Context c, Intent in) {
       init(c);
       try {
         byte[] pdu = in.getByteArrayExtra("data");

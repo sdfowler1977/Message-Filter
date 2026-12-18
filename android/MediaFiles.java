@@ -207,6 +207,7 @@ public final class MediaFiles extends ContentProvider {
     public void onReceive(Context c,Intent in){
       int code=getResultCode();long stamp=in.getLongExtra("stamp",0);
       PendingResult result=goAsync();
+      final android.os.PowerManager.WakeLock awake=DispatchJob.hold(c.getApplicationContext());
       io.execute(()->{
         try{
           init(c);File tmp=file(c,stamp+".tmp");
@@ -275,7 +276,7 @@ public final class MediaFiles extends ContentProvider {
             }
           }catch(Exception ignored){}
         }
-        finally{Core.refresh(c);result.finish();}
+        finally{Core.refresh(c);DispatchJob.release(awake);result.finish();}
       });
     }
   }

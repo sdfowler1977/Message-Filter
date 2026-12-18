@@ -11,6 +11,7 @@ public class Incoming extends BroadcastReceiver {
         && (!Telephony.Sms.Intents.SMS_RECEIVED_ACTION.equals(intent.getAction())
             || Delivery.primary(c))) return;
     PendingResult done = goAsync();
+    final android.os.PowerManager.WakeLock awake = DispatchJob.hold(c.getApplicationContext());
     new Thread(
             () -> {
               try {
@@ -30,6 +31,7 @@ public class Incoming extends BroadcastReceiver {
               } catch (Exception e) {
                 Core.error(c, e);
               } finally {
+                DispatchJob.release(awake);
                 done.finish();
               }
             })

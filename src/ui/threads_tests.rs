@@ -1509,3 +1509,41 @@ fn v010_scheduled_send_stores_chosen_default_sim() {
     assert_eq!(sub, 3, "scheduled send stores the chosen default SIM");
 }
 
+
+#[test]
+fn background_reply_steps_run_twice_never_send_twice() {
+    // The wake-up alarm and JobScheduler can both run the same queued reply; a repeated
+    // step (same snapshot) must not generate again or send a second text.
+    let phone = Phone::new();
+    let id = phone.text(ALICE, "Are we still on for lunch?", 2000, "SMS", 0);
+    phone.background(json!(["agentWrite", ALICE, "AUTO_REPLY", "", ""]), json!({}));
+    phone.exec("INSERT OR REPLACE INTO replies(phone,id,due,generation) VALUES(?,?,?,?)", &json!([ALICE, id, 0, 0]));
+    let generation = phone.background(json!(["agentRead", ALICE]), json!({}))[6].clone();
+    let job = json!([ALICE, id, generation, ""]);
+    let prompt = phone.background(json!(["step", job, null]), json!({"primary": true, "now": 1_000_000}));
+    assert!(prompt.is_array(), "first run asks for a reply: {prompt}");
+    phone.background(json!(["step", job, "[\"Yes, see you at noon.\",\"Noon works for me.\",\"Sure, lunch at noon.\"]"]), json!({"primary": true, "now": 1_000_000, "cooldownSec": 0}));
+    let again = phone.background(json!(["step", job, null]), json!({"primary": true, "now": 1_000_000}));
+    assert!(again.is_null(), "a duplicate generation step is ignored: {again}");
+    let row = phone.sql("SELECT response,due FROM replies WHERE phone=?", &json!([ALICE]));
+    assert_eq!(row[0][0], "Yes, see you at noon.", "{row}");
+    let send = json!([ALICE, id, generation, "Yes, see you at noon."]);
+    phone.calls.borrow_mut().clear();
+    phone.background(json!(["step", send, null]), json!({"primary": true, "now": 2_000_000}));
+    phone.background(json!(["step", send, null]), json!({"primary": true, "now": 2_000_000}));
+    let sends = phone.calls.borrow().iter().filter(|c| c[0] == "send").count();
+    assert_eq!(sends, 1, "the reply is sent exactly once");
+    assert_eq!(phone.sql("SELECT id FROM replies WHERE phone=?", &json!([ALICE])).as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn background_wake_scheduling_is_wired_in_android_sources() {
+    let dispatch = include_str!("../../android/DispatchJob.java");
+    let manifest = include_str!("../../AndroidManifest.xml");
+    assert!(manifest.contains("android.permission.WAKE_LOCK"));
+    assert!(dispatch.contains("setExactAndAllowWhileIdle") && dispatch.contains("setAndAllowWhileIdle"));
+    assert!(dispatch.contains("setExpedited(true)"));
+    assert!(dispatch.contains("PARTIAL_WAKE_LOCK") && dispatch.contains("goAsync()"));
+    assert!(dispatch.contains("Models.backgroundBlocked"));
+    assert!(include_str!("../../android/Incoming.java").contains("DispatchJob.hold"));
+}

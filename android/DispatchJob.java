@@ -138,22 +138,92 @@ public final class DispatchJob extends JobService {
     change(c,a("finish",id));
     refresh(c);
   }
+  // Bounded CPU hold so receiving, AI generation and sending finish with the screen off.
+  static final long WAKE_MS=120000L;
+  static PowerManager.WakeLock hold(Context c){
+    try{
+      PowerManager pm=c.getSystemService(PowerManager.class);
+      if(pm==null)return null;
+      PowerManager.WakeLock w=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"local.filter:reply");
+      w.setReferenceCounted(false);
+      w.acquire(WAKE_MS);
+      return w;
+    }catch(RuntimeException unavailable){return null;}
+  }
+  static void release(PowerManager.WakeLock w){
+    try{if(w!=null&&w.isHeld())w.release();}catch(RuntimeException ignored){}
+  }
+  // Serializes the delivery and reply drains so an alarm and a job that both fire
+  // never process the same queued reply at the same time.
+  static final Object DRAIN=new Object();
+
+  static PendingIntent wake(Context c,int id){
+    String kind=id==DELIVERY?"delivery":"reply";
+    return PendingIntent.getBroadcast(c,id,new Intent(c,Alarm.class).setAction("local.filter.WAKE."+kind).putExtra("kind",kind),
+        PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+  }
   static synchronized void schedule(Context c){
     try{
+      JobScheduler jobs=c.getSystemService(JobScheduler.class);
+      AlarmManager am=c.getSystemService(AlarmManager.class);
+      ComponentName service=new ComponentName(c,DispatchJob.class);
       for(int id:new int[]{DELIVERY,REPLY}){
         JSONArray q=query(id==DELIVERY?"SELECT deadline FROM delivery ORDER BY deadline LIMIT 1":"SELECT due FROM replies ORDER BY due LIMIT 1");
-        if(q.length()==0)continue;
-        long delay=Math.max(0,q.getJSONArray(0).getLong(0)-System.currentTimeMillis());
-        JobInfo info=new JobInfo.Builder(id,new ComponentName(c,DispatchJob.class)).setPersisted(true)
-          .setMinimumLatency(delay).setOverrideDeadline(delay+1500).build();
-        if(c.getSystemService(JobScheduler.class).schedule(info)!=JobScheduler.RESULT_SUCCESS)throw new Exception("Delivery scheduler unavailable");
+        PendingIntent pi=wake(c,id);
+        if(q.length()==0){
+          if(am!=null)am.cancel(pi);
+          continue;
+        }
+        long due=q.getJSONArray(0).getLong(0);
+        long delay=Math.max(0,due-System.currentTimeMillis());
+        boolean scheduled=false;
+        // Work that is due now asks Android for expedited execution (not allowed together with persisted).
+        if(delay==0&&Build.VERSION.SDK_INT>=31){
+          try{scheduled=jobs.schedule(new JobInfo.Builder(id,service).setExpedited(true).build())==JobScheduler.RESULT_SUCCESS;}
+          catch(RuntimeException quota){scheduled=false;}
+        }
+        if(!scheduled){
+          JobInfo info=new JobInfo.Builder(id,service).setPersisted(true)
+            .setMinimumLatency(delay).setOverrideDeadline(delay+1500).build();
+          if(jobs.schedule(info)!=JobScheduler.RESULT_SUCCESS)error(c,new Exception("Delivery scheduler unavailable"));
+        }
+        // Always arm a wake-up alarm too: JobScheduler defers plain jobs while the app is
+        // backgrounded, closed or the screen is off (Doze / Samsung app sleeping).
+        if(am!=null){
+          long at=Math.max(due,System.currentTimeMillis());
+          boolean exact=false;
+          try{exact=Build.VERSION.SDK_INT<31||am.canScheduleExactAlarms();}catch(RuntimeException ignored){}
+          try{
+            if(exact)am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
+            else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);
+          }catch(SecurityException denied){am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,at,pi);}
+        }
       }
     }catch(Exception e){error(c,e);}
   }
 
+  // Runs every due delivery, or the next due reply step. Safe to call from the job and the alarm.
+  static void drain(Context c,boolean delivery){
+    synchronized(DRAIN){
+      try{
+        init(c);
+        String now=String.valueOf(System.currentTimeMillis());
+        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response FROM replies WHERE due<=? ORDER BY due LIMIT 1",now);
+        for(int i=0;i<list.length();i++){
+          JSONArray j=list.getJSONArray(i);
+          if(delivery){finishMessage(c,j.getLong(0));continue;}
+          try{reply(c,j);}catch(Exception e){error(c,e);}
+          finally{db.execSQL("DELETE FROM replies WHERE id=? AND generation=? AND response=?",new Object[]{j.getLong(1),j.getLong(2),j.getString(3)});}
+        }
+      }catch(Exception e){error(c,e);}
+      finally{schedule(c);}
+    }
+  }
+
   // Automation timers: JobScheduler always; an exact alarm too when the user allowed exact alarms.
   static void rearm(Context c){
-    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));}catch(Exception ignored){}});
+    // Alarms do not survive a reboot or app update; re-arm pending deliveries and replies too.
+    sms.execute(()->{try{init(c);change(c,a("rearmScheduled"));schedule(c);}catch(Exception ignored){}});
   }
   static void engineAt(Context c,long due){
     long delay=Math.max(0,due-System.currentTimeMillis());
@@ -168,11 +238,36 @@ public final class DispatchJob extends JobService {
     sms.execute(()->{try{change(c,a("engineTimers"));refresh(c);}catch(Exception e){error(c,e);}});
   }
   public static final class Alarm extends BroadcastReceiver{
-    public void onReceive(Context c,Intent i){init(c);engineRun(c.getApplicationContext());}
+    public void onReceive(Context c,Intent i){
+      final Context app=c.getApplicationContext();
+      final String kind=i==null||i.getStringExtra("kind")==null?"engine":i.getStringExtra("kind");
+      final PendingResult done=goAsync();
+      final PowerManager.WakeLock w=hold(app);
+      ("delivery".equals(kind)?io:sms).execute(()->{
+        try{
+          init(app);
+          if("delivery".equals(kind))drain(app,true);
+          else if("reply".equals(kind))drain(app,false);
+          else{change(app,a("engineTimers"));refresh(app);}
+        }catch(Exception e){error(app,e);}
+        finally{
+          release(w);
+          done.finish();
+        }
+      });
+    }
   }
   static String model(Context c,JSONArray input)throws Exception{
     String route=input.getString(0),prompt=input.getString(1);
-    if(route.isEmpty())return Models.local(c,prompt,400);
+    if(route.isEmpty()){
+      try{return Models.local(c,prompt,400);}
+      catch(Exception blocked){
+        if(!Models.backgroundBlocked(blocked))throw blocked;
+        String saved=Models.savedProvider();
+        if(saved.isEmpty())throw new Exception("On-device AI is blocked by Android in the background — configure Queen or another remote model in Settings -> AI -> Models for background replies.");
+        return Models.request(saved,get("model"+saved),on("responses"),prompt,false,"*",true);
+      }
+    }
     String provider=get("preferred");
     return Models.request(provider,get("model"+provider),on("responses"),prompt,false,route,true);
   }
@@ -200,24 +295,19 @@ public final class DispatchJob extends JobService {
     refresh(c);
   }
   public boolean onStartJob(JobParameters job){
-    init(this);boolean delivery=job.getJobId()==DELIVERY;
+    init(this);
     if(job.getJobId()==ENGINE){
       sms.execute(()->{
+        PowerManager.WakeLock w=hold(this);
         try{change(this,a("engineTimers"));refresh(this);}catch(Exception e){error(this,e);}
-        finally{new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
+        finally{release(w);new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
       });return true;
     }
+    boolean delivery=job.getJobId()==DELIVERY;
     (delivery?io:sms).execute(()->{
-      try{
-        String now=String.valueOf(System.currentTimeMillis());
-        JSONArray list=query(delivery?"SELECT id FROM delivery WHERE deadline<=?":"SELECT phone,id,generation,response FROM replies WHERE due<=? ORDER BY due LIMIT 1",now);
-        for(int i=0;i<list.length();i++){
-          JSONArray j=list.getJSONArray(i);
-          if(delivery){finishMessage(this,j.getLong(0));continue;}
-          try{reply(this,j);}finally{db.execSQL("DELETE FROM replies WHERE id=? AND generation=? AND response=?",new Object[]{j.getLong(1),j.getLong(2),j.getString(3)});}
-        }
-      }catch(Exception e){error(this,e);}
-      finally{new Handler(Looper.getMainLooper()).post(()->{jobFinished(job,false);schedule(this);});}
+      PowerManager.WakeLock w=hold(this);
+      try{drain(this,delivery);}
+      finally{release(w);new Handler(Looper.getMainLooper()).post(()->jobFinished(job,false));}
     });return true;
   }
   public boolean onStopJob(JobParameters p){return true;}

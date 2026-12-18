@@ -156,6 +156,23 @@ final class Models {
         && (id.equals("Server") ? !get("serverUrl").isEmpty() : !get("key"+id).isEmpty());
   }
 
+  // Android blocks the on-device AICore model while the app is in the background (ErrorCode 30).
+  static boolean backgroundBlocked(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause() == t ? null : t.getCause()) {
+      if (t instanceof GenAiException && ((GenAiException) t).getErrorCode() == GenAiException.ErrorCode.BACKGROUND_USE_BLOCKED)
+        return true;
+      String m = t.getMessage();
+      if (m != null && (m.contains("Background usage is blocked") || m.contains("ErrorCode 30"))) return true;
+    }
+    return false;
+  }
+
+  // The saved remote provider (Queen server, OpenAI, Anthropic), regardless of review mode.
+  static String savedProvider() {
+    String id = get("preferred");
+    return configured(id) ? id : "";
+  }
+
   static String connection() {
     String id=get("preferred");
     if (!configured(id) || get("mode").equals("local")) return "";
@@ -181,7 +198,9 @@ final class Models {
     String key, url;
     synchronized (connections) {
       if (!expected.isEmpty() && !expected.equals(connection())) throw new IOException("Connection changed");
-      if (get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
+      // A background fallback (expected "*") may use the saved provider even when review mode is on-device only.
+      if (!"*".equals(expected) && get("mode").equals("local") || !configured(id)) throw new IOException("Provider disabled");
+      if ("*".equals(expected)) expected = "";
       url = id.equals("Server") ? endpoint(get("serverUrl")) : "";
       key = id.equals("Server") && get("key"+id).isEmpty() ? "" : token(id);
     }
